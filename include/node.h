@@ -28,13 +28,19 @@
 int node_init(node_t *n, const config_t *cfg, uint32_t id, uint8_t role);
 
 /*
- * Runs the loop until n->running is false (`quit`, `leave`, SIGINT/SIGTERM,
- * or JOIN exhausted: gossip_tick_join sets exit_code = 3).
+ * Runs the loop until n->running is false and returns the process exit status
+ * (D17, #36), which is also left in n->exit_code:
+ *   0  orderly stop: `quit`, `leave`, SIGINT/SIGTERM;
+ *   1  loop error: poll() failed (other than EINTR) or the UDP socket is
+ *      invalid (POLLNVAL);
+ *   3  JOIN exhausted: gossip_tick_join gave up after JOIN_MAX_TRIES (#9).
+ * (2 = bad arguments is decided by main before node_run is called.)
  * Installs the signal handlers (sigaction): SIGINT/SIGTERM request an orderly
- * leave, SIGPIPE is ignored.  If n->leaving is set on exit (and exit_code is 0),
- * gossip_leave() is called once before returning.  main returns n->exit_code.
+ * leave, SIGPIPE is ignored.  gossip_leave() is called once before returning
+ * only if n->leaving is set and exit_code is still 0 - never after a loop
+ * error or an exhausted JOIN.  main returns this value.
  */
-void node_run(node_t *n);
+int node_run(node_t *n);
 
 /* Closes the socket.  Nothing is freed because nothing was allocated. */
 void node_shutdown(node_t *n);

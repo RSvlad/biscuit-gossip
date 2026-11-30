@@ -91,7 +91,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    node_run(&node);
+    int rc = node_run(&node); /* D17: 0 orderly, 1 loop error, 3 seed unreachable */
     node_shutdown(&node);
-    return node.exit_code; /* 0, or 3 when the seed never answered (D17, #9) */
+    return rc;
 }
