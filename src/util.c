@@ -39,6 +39,11 @@ void log_init(log_level_t level, uint32_t node_id)
     g_node_id = node_id;
 }
 
+bool log_enabled(log_level_t level)
+{
+    return level <= g_level;
+}
+
 /* One write() for the whole line; retried only if interrupted by a signal. */
 static void write_stderr(const char *buf, size_t len)
 {

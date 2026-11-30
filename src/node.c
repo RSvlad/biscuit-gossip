@@ -57,6 +57,52 @@ static void install_signals(void)
     }
 }
 
+/* ---- log helpers ---------------------------------------------------------- */
+
+static const char *msg_type_name(uint8_t type)
+{
+    switch (type) {
+    case MSG_JOIN:         return "JOIN";
+    case MSG_GOSSIP:       return "GOSSIP";
+    case MSG_GOSSIP_REPLY: return "GOSSIP_REPLY";
+    case MSG_LEAVE:        return "LEAVE";
+    default:               return "?";
+    }
+}
+
+/* "a.b.c.d:port" of a socket address for logs; never fails. */
+static void format_sockaddr(const struct sockaddr_in *a, char *out, size_t cap)
+{
+    char ip[INET_ADDRSTRLEN];
+
+    if (inet_ntop(AF_INET, &a->sin_addr, ip, sizeof ip) == NULL) {
+        ip[0] = '?';
+        ip[1] = '\0';
+    }
+    snprintf(out, cap, "%s:%u", ip, (unsigned)ntohs(a->sin_port));
+}
+
+/*
+ * One INFO line with the effective configuration (#14), so that every log
+ * starts with everything needed to reproduce the run.
+ */
+static void log_config(const node_t *n, const char *ip, uint16_t port)
+{
+    char seed[INET_ADDRSTRLEN + 8];
+
+    if (n->cfg.has_seed) {
+        format_sockaddr(&n->cfg.seed_addr, seed, sizeof seed);
+    } else {
+        snprintf(seed, sizeof seed, "none");
+    }
+    LOG_I("node start: id=%u role=%s bind=%s:%u seed=%s gossip_ms=%u fanout=%u suspect_ms=%u "
+          "fail_ms=%u cleanup_ms=%u loss=%.3f verbose=%d incarnation=%u",
+          (unsigned)n->self.node_id, role_name(n->self.role), ip, (unsigned)port, seed,
+          (unsigned)n->cfg.gossip_ms, (unsigned)n->cfg.fanout, (unsigned)n->cfg.suspect_ms,
+          (unsigned)n->cfg.fail_ms, (unsigned)n->cfg.cleanup_ms, n->cfg.loss,
+          n->cfg.verbose ? 1 : 0, (unsigned)n->self.incarnation);
+}
+
 /* ---- lifecycle ------------------------------------------------------------ */
 
 int node_init(node_t *n, const config_t *cfg, uint32_t id, uint8_t role)
@@ -128,8 +174,7 @@ int node_init(node_t *n, const config_t *cfg, uint32_t id, uint8_t role)
     n->next_failure_check_at = now + n->cfg.gossip_ms;
     n->next_join_at = now; /* first JOIN right away, when a seed is configured */
 
-    LOG_I("node %u %s listening on %s:%u (incarnation %u)", (unsigned)id, role_name(role), ip,
-          (unsigned)port, (unsigned)n->self.incarnation);
+    log_config(n, ip, port);
     return 0;
 }
 
@@ -154,6 +199,7 @@ ssize_t node_send(node_t *n, const struct sockaddr_in *to, uint8_t type, const m
                   uint16_t count)
 {
     uint8_t buf[MAX_DATAGRAM];
+    char addr[INET_ADDRSTRLEN + 8];
     size_t len;
     ssize_t sent;
 
@@ -167,19 +213,32 @@ ssize_t node_send(node_t *n, const struct sockaddr_in *to, uint8_t type, const m
         return -1;
     }
 
-    /* --loss hook (D12); the full simulation and logging are issue #14. */
+    /*
+     * --loss (D12, #14): every type (JOIN, GOSSIP, GOSSIP_REPLY, LEAVE) and every
+     * reply passes here.  loss == 0.0 takes no RNG draw (a run without --loss
+     * keeps its random sequence); loss >= 1.0 drops everything (rng_unit() < 1).
+     */
     if (n->cfg.loss > 0.0 && rng_unit() < n->cfg.loss) {
         n->stats.dropped_loss++;
+        if (log_enabled(LOG_DEBUG)) {
+            format_sockaddr(to, addr, sizeof addr);
+            LOG_D("dropped (simulated loss) type=%s to=%s", msg_type_name(type), addr);
+        }
         return 0;
     }
 
     sent = net_send(n->fd, to, buf, len);
     if (sent < 0) {
-        return -1; /* lost datagram; gossip tolerates it */
+        return -1; /* lost datagram (net_send logged it); gossip tolerates it */
     }
 
     n->stats.sent[type]++; /* proto_encode accepted type, so it is in [1, MSG_TYPE_MAX] */
     n->stats.bytes_sent += (uint64_t)sent;
+    if (log_enabled(LOG_DEBUG)) {
+        format_sockaddr(to, addr, sizeof addr);
+        LOG_D("sent %s to %s, %u entries (%zd bytes)", msg_type_name(type), addr, (unsigned)count,
+              sent);
+    }
     return sent;
 }
 
@@ -236,17 +295,6 @@ static const char *decode_error_name(int rc)
     }
 }
 
-static const char *msg_type_name(uint8_t type)
-{
-    switch (type) {
-    case MSG_JOIN:         return "JOIN";
-    case MSG_GOSSIP:       return "GOSSIP";
-    case MSG_GOSSIP_REPLY: return "GOSSIP_REPLY";
-    case MSG_LEAVE:        return "LEAVE";
-    default:               return "?";
-    }
-}
-
 /* Reads up to MAX_DGRAMS_PER_ITER datagrams (until EAGAIN) and dispatches the valid ones. */
 static void drain_socket(node_t *n)
 {
@@ -265,8 +313,7 @@ static void drain_socket(node_t *n)
             if (errno == ECONNREFUSED) {
                 continue; /* leftover ICMP error from an earlier send; not a datagram */
             }
-            LOG_W("recv failed: %s", strerror(errno));
-            return;
+            return; /* net_recv already logged it at WARN; do not log it twice */
         }
 
         if (inet_ntop(AF_INET, &from.sin_addr, from_ip, sizeof from_ip) == NULL) {
@@ -460,4 +507,6 @@ void node_run(node_t *n)
     if (n->leaving && n->exit_code == 0) {
         gossip_leave(n);
     }
+    LOG_I("node stop: %s, exit code %d",
+          n->exit_code != 0 ? "error" : (n->leaving ? "leave" : "quit"), n->exit_code);
 }

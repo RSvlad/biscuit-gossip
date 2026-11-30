@@ -1043,6 +1043,197 @@ static void test_join_end_to_end(void)
     node_shutdown(&j);
 }
 
+/* ---- --loss and logging (#14, D12, D18) ------------------------------------------------- */
+
+/* Acceptance: with --loss 0.3, dropped / (dropped + sent) is in [0.25, 0.35] over many sends. */
+static void test_loss_ratio(void)
+{
+    static node_t n;
+    sock_t peer;
+    uint64_t got = 0;
+
+    make_node(&n, 100, 3);
+    sock_open(&peer);
+    n.cfg.loss = 0.3;
+    rng_seed(1234);
+
+    for (int i = 0; i < 1000; i++) {
+        node_send(&n, &peer.addr, MSG_GOSSIP, &n.self, 1);
+        if (i % 50 == 49)
+            got += drain_count(&peer, MSG_GOSSIP); /* keep the socket buffer from filling up */
+    }
+    got += drain_count(&peer, MSG_GOSSIP);
+
+    uint64_t sent = n.stats.sent[MSG_GOSSIP];
+    uint64_t dropped = n.stats.dropped_loss;
+    CHECK_EQ_U64(sent + dropped, 1000);
+    CHECK(dropped * 100 >= 25 * (sent + dropped) && dropped * 100 <= 35 * (sent + dropped));
+    CHECK_EQ_U64(got, sent); /* everything counted as sent really left */
+    CHECK_EQ_U64(n.stats.bytes_sent, sent * (PROTO_HEADER_LEN + PROTO_ENTRY_LEN));
+
+    sock_close(&peer);
+    node_shutdown(&n);
+}
+
+/* --loss 1.0 drops every message type; nothing is counted as sent, nothing arrives. */
+static void test_loss_all_types(void)
+{
+    static node_t n;
+    sock_t peer;
+    member_t left;
+
+    make_node(&n, 100, 3);
+    sock_open(&peer);
+    n.cfg.loss = 1.0;
+    left = n.self;
+    left.state = STATE_LEFT;
+
+    CHECK(node_send(&n, &peer.addr, MSG_JOIN, &n.self, 1) == 0);
+    CHECK(node_send(&n, &peer.addr, MSG_GOSSIP, &n.self, 1) == 0);
+    CHECK(node_send(&n, &peer.addr, MSG_GOSSIP_REPLY, &n.self, 1) == 0);
+    CHECK(node_send(&n, &peer.addr, MSG_LEAVE, &left, 1) == 0);
+
+    CHECK_EQ_U64(n.stats.dropped_loss, 4);
+    CHECK_EQ_U64(total_sent(&n), 0);
+    CHECK_EQ_U64(n.stats.bytes_sent, 0);
+    CHECK(silent(&peer));
+
+    sock_close(&peer);
+    node_shutdown(&n);
+}
+
+/* --loss 0.0 is the fast path: no RNG draw, so the random sequence is untouched. */
+static void test_loss_zero_no_rng(void)
+{
+    static node_t n;
+    sock_t peer;
+
+    make_node(&n, 100, 3);
+    sock_open(&peer);
+    CHECK(n.cfg.loss == 0.0);
+
+    rng_seed(99);
+    uint32_t expect = rng_u32();
+    rng_seed(99);
+    for (int i = 0; i < 5; i++)
+        CHECK(node_send(&n, &peer.addr, MSG_GOSSIP, &n.self, 1) > 0);
+    CHECK_EQ_U64(rng_u32(), expect);
+    CHECK_EQ_U64(n.stats.sent[MSG_GOSSIP], 5);
+    CHECK_EQ_U64(n.stats.dropped_loss, 0);
+    CHECK_EQ_U64(drain_count(&peer, MSG_GOSSIP), 5);
+
+    sock_close(&peer);
+    node_shutdown(&n);
+}
+
+/* DEBUG lines for a dropped and for a sent datagram; hidden below DEBUG. */
+static void test_loss_debug_log(void)
+{
+    static node_t n;
+    sock_t peer;
+    static char log[4096];
+    char want[128];
+
+    make_node(&n, 100, 3);
+    sock_open(&peer);
+
+    cap_begin();
+    n.cfg.loss = 1.0;
+    node_send(&n, &peer.addr, MSG_GOSSIP, &n.self, 1); /* INFO threshold: not logged */
+    log_init(LOG_DEBUG, 0);
+    node_send(&n, &peer.addr, MSG_GOSSIP, &n.self, 1);
+    n.cfg.loss = 0.0;
+    node_send(&n, &peer.addr, MSG_GOSSIP_REPLY, &n.self, 1);
+    cap_end(log, sizeof log);
+
+    snprintf(want, sizeof want, "[DEBUG] [n0] dropped (simulated loss) type=GOSSIP to=127.0.0.1:%u\n",
+             (unsigned)peer.port);
+    CHECK_EQ_U64(count_str(log, "dropped (simulated loss)"), 1);
+    CHECK(strstr(log, want) != NULL);
+    snprintf(want, sizeof want, "sent GOSSIP_REPLY to 127.0.0.1:%u, 1 entries (32 bytes)",
+             (unsigned)peer.port);
+    CHECK(strstr(log, want) != NULL);
+    CHECK_EQ_U64(drain_count(&peer, MSG_GOSSIP_REPLY), 1);
+
+    sock_close(&peer);
+    node_shutdown(&n);
+}
+
+/* Acceptance: --loss 1.0 cannot join; JOIN goes through the same filter, exit code 3. */
+static void test_loss_blocks_join(void)
+{
+    static node_t n;
+    sock_t seed;
+
+    sock_open(&seed);
+    make_joiner(&n, 100, &seed.addr);
+    n.cfg.loss = 1.0;
+    uint64_t t = n.next_join_at;
+
+    for (uint64_t i = 0; i <= JOIN_MAX_TRIES; i++)
+        gossip_tick_join(&n, t + i * JOIN_RETRY_MS);
+
+    CHECK_EQ_U64(n.join_tries, JOIN_MAX_TRIES);
+    CHECK_EQ_U64(n.stats.dropped_loss, JOIN_MAX_TRIES);
+    CHECK_EQ_U64(n.stats.sent[MSG_JOIN], 0);
+    CHECK_EQ_U64(n.exit_code, 3);
+    CHECK(!n.running);
+    CHECK(silent(&seed));
+
+    sock_close(&seed);
+    node_shutdown(&n);
+}
+
+/* D18 + #14: one format for every transition; WARN for -> SUSPECT/DEAD, INFO otherwise. */
+static void test_transition_levels(void)
+{
+    static char log[4096];
+    member_t m = entry(4, 9, 1); /* OVEN */
+
+    cap_begin();
+    mem_log_transition(&m, "NEW", "ALIVE", 0);
+    mem_log_transition(&m, "ALIVE", "SUSPECT", 5200);
+    mem_log_transition(&m, "SUSPECT", "ALIVE", 6100);
+    mem_log_transition(&m, "SUSPECT", "DEAD", 10300);
+    mem_log_transition(&m, "DEAD", "REMOVED", 30100);
+    mem_log_transition(&m, "ALIVE", "LEFT", 400);
+    cap_end(log, sizeof log);
+
+    CHECK(strstr(log, "[INFO ] [n0] member 4 OVEN: NEW -> ALIVE (silence 0.0s)\n") != NULL);
+    CHECK(strstr(log, "[WARN ] [n0] member 4 OVEN: ALIVE -> SUSPECT (silence 5.2s)\n") != NULL);
+    CHECK(strstr(log, "[INFO ] [n0] member 4 OVEN: SUSPECT -> ALIVE (silence 6.1s)\n") != NULL);
+    CHECK(strstr(log, "[WARN ] [n0] member 4 OVEN: SUSPECT -> DEAD (silence 10.3s)\n") != NULL);
+    CHECK(strstr(log, "[INFO ] [n0] member 4 OVEN: DEAD -> REMOVED (silence 30.1s)\n") != NULL);
+    CHECK(strstr(log, "[INFO ] [n0] member 4 OVEN: ALIVE -> LEFT (silence 0.4s)\n") != NULL);
+    CHECK_EQ_U64(count_str(log, "\n"), 6);
+}
+
+/* One INFO line with the effective configuration at start. */
+static void test_start_config_line(void)
+{
+    static node_t n;
+    sock_t seed;
+    static char log[4096];
+    char want[64];
+
+    sock_open(&seed);
+    cap_begin();
+    make_joiner(&n, 100, &seed.addr);
+    cap_end(log, sizeof log);
+
+    CHECK_EQ_U64(count_str(log, "node start:"), 1);
+    snprintf(want, sizeof want, "bind=127.0.0.1:%u ", (unsigned)n.self.port);
+    CHECK(strstr(log, want) != NULL);
+    snprintf(want, sizeof want, "seed=127.0.0.1:%u ", (unsigned)seed.port);
+    CHECK(strstr(log, want) != NULL);
+    CHECK(strstr(log, "[INFO ] [n0] node start: id=100 role=MIXER ") != NULL);
+    CHECK(strstr(log, " gossip_ms=1000 fanout=3 suspect_ms=5000 fail_ms=10000 cleanup_ms=30000 "
+                      "loss=0.000 verbose=0 incarnation=") != NULL);
+
+    sock_close(&seed);
+    node_shutdown(&n);
+}
+
 int main(void)
 {
     log_init(LOG_WARN, 0); /* node_init and mem_* log at INFO; cap_begin raises it where needed */
@@ -1073,6 +1264,13 @@ int main(void)
     test_handle_join_id_conflict();
     test_handle_join_bad_count();
     test_join_end_to_end();
+    test_loss_ratio();
+    test_loss_all_types();
+    test_loss_zero_no_rng();
+    test_loss_debug_log();
+    test_loss_blocks_join();
+    test_transition_levels();
+    test_start_config_line();
 
     TEST_MAIN_END();
 }

@@ -234,6 +234,10 @@ const char *role_name(uint8_t role)
 
 void mem_log_transition(const member_t *m, const char *from, const char *to, uint64_t silence_ms)
 {
-    LOG_I("member %u %s: %s -> %s (silence %.1fs)", (unsigned)m->node_id, role_name(m->role), from,
-          to, (double)silence_ms / 1000.0);
+    /* #14: losing a member (-> SUSPECT / DEAD) is a WARN, every other change an INFO.
+     * The text is the same at both levels, so one grep still catches all of them (D18). */
+    bool bad = strcmp(to, "SUSPECT") == 0 || strcmp(to, "DEAD") == 0;
+
+    log_write(bad ? LOG_WARN : LOG_INFO, "member %u %s: %s -> %s (silence %.1fs)",
+              (unsigned)m->node_id, role_name(m->role), from, to, (double)silence_ms / 1000.0);
 }

@@ -80,9 +80,12 @@ const char *role_name(uint8_t role);   /* "MIXER" ... "MONITOR"; unknown -> "?" 
 
 /* extension */
 /*
- * The single place that logs a state change (D18), at INFO:
+ * The single place that logs a state change (D18):
  *   member 4 OVEN: ALIVE -> SUSPECT (silence 5.2s)
- * from/to are NEW, ALIVE, SUSPECT, DEAD, LEFT or REMOVED.
+ * from/to are NEW, ALIVE, SUSPECT, DEAD, LEFT or REMOVED.  Level (#14): WARN
+ * when `to` is SUSPECT or DEAD, INFO otherwise; the text is identical, so
+ *   grep -E 'member [0-9]+ [A-Z]+: [A-Z]+ -> [A-Z]+'
+ * catches every transition at any log threshold up to INFO.
  */
 void mem_log_transition(const member_t *m, const char *from, const char *to, uint64_t silence_ms);
 
