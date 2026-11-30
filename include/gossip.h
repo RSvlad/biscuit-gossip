@@ -1,12 +1,9 @@
 /*
  * gossip.h - gossip round, message handling, JOIN, LEAVE (spec 7.1, 7.4, 10).
  *
- * Owner: Dev B (issues #8, #9, #11).  node.c already calls gossip_round,
- * gossip_on_message and gossip_leave.  Header-first: the JOIN (#9) and LEAVE
- * (#11) functions are declared here by #8 and implemented by their own issues;
- * until then src/gossip.c contains minimal stubs for the ones that
- * gossip_on_message() calls.  Everything that goes out is sent through
- * node_send() (node.h).
+ * Owner: Dev B (issues #8, #9, #11).  node.c calls gossip_round,
+ * gossip_on_message, gossip_tick_join and gossip_leave.  Everything that goes
+ * out is sent through node_send() (node.h).
  */
 #ifndef GOSSIP_H
 #define GOSSIP_H
@@ -68,12 +65,24 @@ void gossip_tick_join(node_t *n, uint64_t now_ms);
  */
 void gossip_handle_join(node_t *n, const msg_t *m, const struct sockaddr_in *from);
 
-/* ---- LEAVE (#11): declared by #8, implemented in #11 --------------------------- */
+/* ---- LEAVE (#11, spec 7.4, F6, F7, D3, D10, D13) ------------------------------------ */
 
-/* Orderly exit: MSG_LEAVE (state LEFT) to up to fanout peers; called once by node_run (#11). */
+/*
+ * Orderly exit, called once by node_run after the loop when n->leaving is set
+ * (`leave`, SIGINT/SIGTERM; never `quit`, D13).  Not joined: nothing is sent.
+ * Otherwise self.state = STATE_LEFT and self.heartbeat++ (so the LEFT record is
+ * the newest), then a one-record MSG_LEAVE carrying self goes to up to
+ * cfg.fanout peers from mem_pick_peers().  No peers / fanout 0: nothing sent.
+ * Sent even while frozen (D10, node_send checks n->leaving).
+ */
 void gossip_leave(node_t *n);
 
-/* A MSG_LEAVE arrived: merge the single STATE_LEFT record.  No answer (D6). */
+/*
+ * A MSG_LEAVE arrived: the single STATE_LEFT record of the sender is merged
+ * with mem_upsert (D3 rules 3b/4 set LEFT; an unknown sender becomes a LEFT
+ * tombstone).  Anything else than one LEFT record about the sender is ignored.
+ * No answer (D6).  LEFT members get no more gossip (mem_pick_peers).
+ */
 void gossip_handle_leave(node_t *n, const msg_t *m);
 
 #endif /* GOSSIP_H */
