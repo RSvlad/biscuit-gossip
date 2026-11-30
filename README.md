@@ -73,9 +73,14 @@ make clean
 
 ```bash
 scripts/run_factory.sh start          # 7 станица, свака зна само seed (чвор 1)
-scripts/cluster.sh send 2 list        # команда чвору 2
+scripts/run_factory.sh start --tmux   # исто, плус tmux сесија „biscuit“ са 7 панела
+scripts/cluster.sh cmd 2 list         # команда чвору 2, чека и исписује одговор
+scripts/cluster.sh start --nodes 20   # произвољан број чворова (порт = 9001 + id - 1)
+scripts/cluster.sh kill 4             # пад (SIGKILL); `start-one 4` га враћа са истим ID-ем/портом
 scripts/run_factory.sh stop
 ```
+
+`scripts/cluster.sh help` описује све подкоманде и променљиве окружења (`BIN`, `WRAP`, `RUN_DIR`, `BASE_PORT`, `HOST`). Фајлови чворова су у `run/` (`node-ID.log` = stderr, `node-ID.out` = stdout, `node-ID.in` = FIFO за stdin). На WSL-у, ако је репозиторијум на `/mnt/c`, FIFO-ови нису подржани: `export RUN_DIR=/tmp/biscuit-run`.
 
 Команде у процесу (stdin): `list`, `stats`, `fail`, `recover`, `leave`, `quit`, `help`.
 
