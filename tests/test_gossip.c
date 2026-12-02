@@ -1,17 +1,19 @@
 /*
- * test_gossip.c - gossip round and message handling (issue #8, spec 7.1, F3, F4, D6, D10, D15).
+ * test_gossip.c - gossip round, message handling, JOIN and LEAVE
+ * (issues #8, #9, #11; spec 7.1, 7.4, F3, F4, F6, F7, D6, D10, D13, D15).
  *
  * Real UDP sockets on 127.0.0.1 with ephemeral ports: node_send() really goes through
  * the kernel and the "peers" are plain sockets the test reads from.  Nothing sleeps;
  * the only waits are poll() timeouts that a loopback datagram never needs.
- * JOIN (#9) and LEAVE (#11) handlers are stubs in #8, so they are not tested here.
  */
 #include <arpa/inet.h>
 #include <poll.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "check.h"
+#include "cli.h"
 #include "gossip.h"
 #include "membership.h"
 #include "net.h"
@@ -1043,6 +1045,305 @@ static void test_join_end_to_end(void)
     node_shutdown(&j);
 }
 
+/* ---- LEAVE (#11): sending -------------------------------------------------------------- */
+
+/* Fanout 2 of 3 ALIVE peers; DEAD and LEFT members never get a LEAVE. */
+static void test_leave_sends_to_peers(void)
+{
+    static node_t n;
+    sock_t p[3], dead, left;
+    uint64_t hb0;
+    unsigned got = 0;
+
+    make_node(&n, 100, 2);
+    for (uint32_t i = 0; i < 3; i++) {
+        sock_open(&p[i]);
+        add_member(&n, 10 + i, p[i].port, STATE_ALIVE);
+    }
+    sock_open(&dead);
+    sock_open(&left);
+    add_member(&n, 20, dead.port, STATE_DEAD);
+    add_member(&n, 21, left.port, STATE_LEFT);
+    n.self.heartbeat = 7;
+    hb0 = n.self.heartbeat;
+
+    gossip_leave(&n);
+
+    CHECK(n.self.state == STATE_LEFT);
+    CHECK_EQ_U64(n.self.heartbeat, hb0 + 1); /* LEFT is the newest record about us */
+    CHECK_EQ_U64(n.stats.sent[MSG_LEAVE], 2);
+    CHECK_EQ_U64(total_sent(&n), 2);
+    for (size_t i = 0; i < 3; i++) {
+        msg_t m;
+        struct sockaddr_in from;
+
+        while (recv_msg(p[i].fd, &m, &from, QUIET_MS)) {
+            got++;
+            CHECK(m.type == MSG_LEAVE);
+            CHECK_EQ_U64(m.sender_id, 100);
+            CHECK_EQ_U64(m.count, 1); /* D7: only the sender's own record */
+            CHECK_EQ_U64(m.entries[0].node_id, 100);
+            CHECK(m.entries[0].state == STATE_LEFT);
+            CHECK_EQ_U64(m.entries[0].heartbeat, hb0 + 1);
+            CHECK_EQ_U64(m.entries[0].incarnation, n.self.incarnation);
+        }
+    }
+    CHECK_EQ_U64(got, 2);
+    CHECK(silent(&dead));
+    CHECK(silent(&left));
+
+    for (size_t i = 0; i < 3; i++)
+        sock_close(&p[i]);
+    sock_close(&dead);
+    sock_close(&left);
+    node_shutdown(&n);
+}
+
+/* Not joined (LEAVE before the seed answered): nothing is sent, self stays as it was. */
+static void test_leave_not_joined(void)
+{
+    static node_t n;
+    sock_t seed, peer;
+
+    sock_open(&seed);
+    sock_open(&peer);
+    make_joiner(&n, 100, &seed.addr);
+    add_member(&n, 7, peer.port, STATE_ALIVE);
+    CHECK(!n.joined);
+
+    gossip_leave(&n);
+
+    CHECK_EQ_U64(total_sent(&n), 0);
+    CHECK(n.self.state == STATE_ALIVE);
+    CHECK(silent(&peer));
+    CHECK(silent(&seed));
+
+    sock_close(&seed);
+    sock_close(&peer);
+    node_shutdown(&n);
+}
+
+/* D10: leave has priority over fail - a frozen node that is leaving still sends. */
+static void test_leave_frozen(void)
+{
+    static node_t n;
+    sock_t peer;
+    msg_t m;
+    struct sockaddr_in from;
+
+    make_node(&n, 100, 3);
+    sock_open(&peer);
+    add_member(&n, 7, peer.port, STATE_ALIVE);
+    n.frozen = true;
+    n.leaving = true;
+
+    gossip_leave(&n);
+
+    CHECK_EQ_U64(n.stats.sent[MSG_LEAVE], 1);
+    CHECK(recv_msg(peer.fd, &m, &from, WAIT_MS));
+    CHECK(m.type == MSG_LEAVE);
+
+    sock_close(&peer);
+    node_shutdown(&n);
+}
+
+/* Alone, only DEAD/LEFT members, or fanout 0: no LEAVE and no crash. */
+static void test_leave_no_peers(void)
+{
+    static node_t alone, tomb, zero;
+    sock_t peer;
+
+    sock_open(&peer);
+
+    make_node(&alone, 100, 3);
+    gossip_leave(&alone);
+    CHECK_EQ_U64(total_sent(&alone), 0);
+    CHECK(alone.self.state == STATE_LEFT);
+
+    make_node(&tomb, 101, 3);
+    add_member(&tomb, 7, peer.port, STATE_DEAD);
+    add_member(&tomb, 8, peer.port, STATE_LEFT);
+    gossip_leave(&tomb);
+    CHECK_EQ_U64(total_sent(&tomb), 0);
+
+    make_node(&zero, 102, 0);
+    add_member(&zero, 7, peer.port, STATE_ALIVE);
+    gossip_leave(&zero);
+    CHECK_EQ_U64(total_sent(&zero), 0);
+    CHECK(silent(&peer));
+
+    sock_close(&peer);
+    node_shutdown(&alone);
+    node_shutdown(&tomb);
+    node_shutdown(&zero);
+}
+
+/* ---- LEAVE (#11): receiving ------------------------------------------------------------ */
+
+static member_t left_entry(uint32_t id, uint16_t port, uint32_t hb)
+{
+    member_t m = entry(id, port, hb);
+
+    m.state = STATE_LEFT;
+    return m;
+}
+
+static void test_handle_leave(void)
+{
+    static node_t n;
+    sock_t peer;
+    msg_t m;
+    static char log[8192];
+
+    make_node(&n, 100, 3);
+    sock_open(&peer);
+    add_member(&n, 7, peer.port, STATE_ALIVE);
+    mem_find(&n, 7)->heartbeat = 50; /* we know more than the LEAVE will carry */
+
+    member_t known = left_entry(7, peer.port, 10); /* LOWER heartbeat, same incarnation */
+    member_t unknown = left_entry(8, peer.port, 3);
+    member_t foreign = left_entry(10, peer.port, 3); /* sender 9 talks about 10 */
+    member_t alive = entry(11, peer.port, 3);        /* LEAVE without STATE_LEFT */
+
+    cap_begin();
+    set_msg(&m, MSG_LEAVE, 7, &known, 1);
+    gossip_on_message(&n, &m, &peer.addr);
+    set_msg(&m, MSG_LEAVE, 8, &unknown, 1);
+    gossip_on_message(&n, &m, &peer.addr);
+    set_msg(&m, MSG_LEAVE, 9, &foreign, 1);
+    gossip_on_message(&n, &m, &peer.addr);
+    set_msg(&m, MSG_LEAVE, 11, &alive, 1);
+    gossip_on_message(&n, &m, &peer.addr);
+    cap_end(log, sizeof log);
+
+    CHECK(mem_find(&n, 7) != NULL && mem_find(&n, 7)->state == STATE_LEFT); /* D3 rule 4 */
+    CHECK(mem_find(&n, 8) != NULL && mem_find(&n, 8)->state == STATE_LEFT); /* tombstone */
+    CHECK(mem_find(&n, 10) == NULL);
+    CHECK(mem_find(&n, 11) == NULL);
+    CHECK_EQ_U64(count_str(log, "ALIVE -> LEFT"), 1);
+    CHECK_EQ_U64(count_str(log, "NEW -> LEFT"), 1);
+    CHECK(strstr(log, "discovered member") == NULL);
+    CHECK_EQ_U64(total_sent(&n), 0); /* D6: LEAVE is never answered */
+    CHECK(silent(&peer));
+
+    sock_close(&peer);
+    node_shutdown(&n);
+}
+
+/* A late heartbeat does not revive LEFT; a new incarnation (F7) revives LEFT and DEAD. */
+static void test_leave_then_restart(void)
+{
+    static node_t n;
+    sock_t peer;
+    msg_t m;
+    member_t e;
+
+    make_node(&n, 100, 3);
+    sock_open(&peer);
+    add_member(&n, 7, peer.port, STATE_ALIVE);
+    add_member(&n, 9, peer.port, STATE_DEAD);
+
+    e = left_entry(7, peer.port, 2);
+    set_msg(&m, MSG_LEAVE, 7, &e, 1);
+    gossip_on_message(&n, &m, &peer.addr);
+    CHECK(mem_find(&n, 7)->state == STATE_LEFT);
+
+    e = entry(7, peer.port, 100); /* same incarnation, much higher heartbeat */
+    set_msg(&m, MSG_GOSSIP, 7, &e, 1);
+    gossip_on_message(&n, &m, &peer.addr);
+    CHECK(mem_find(&n, 7)->state == STATE_LEFT); /* D3 rule 3a */
+
+    member_t back[2] = {entry(7, peer.port, 0), entry(9, peer.port, 0)};
+    back[0].incarnation = 2; /* restart with the same id: new incarnation (#6, D5) */
+    back[1].incarnation = 2;
+    set_msg(&m, MSG_GOSSIP, 7, back, 2);
+    gossip_on_message(&n, &m, &peer.addr);
+    CHECK(mem_find(&n, 7)->state == STATE_ALIVE);
+    CHECK(mem_find(&n, 9)->state == STATE_ALIVE);
+    CHECK_EQ_U64(mem_find(&n, 7)->incarnation, 2);
+
+    sock_close(&peer);
+    node_shutdown(&n);
+}
+
+/* ---- LEAVE (#11): three nodes and the node_run exit path -------------------------------- */
+
+static void test_leave_three_nodes(void)
+{
+    static node_t ns[3];
+    uint64_t gossips = 0, replies = 0;
+    unsigned rounds = 0;
+    bool all = false;
+
+    for (uint32_t i = 0; i < 3; i++)
+        make_node(&ns[i], i + 1, 3);
+    add_member(&ns[1], 1, ns[0].self.port, STATE_ALIVE);
+    add_member(&ns[2], 1, ns[0].self.port, STATE_ALIVE);
+    while (rounds < 5 && !all) {
+        rounds++;
+        for (size_t i = 0; i < 3; i++)
+            gossip_round(&ns[i]);
+        pump(ns, 3, &gossips, &replies);
+        all = ns[0].count == 2 && ns[1].count == 2 && ns[2].count == 2;
+    }
+    CHECK(all);
+
+    gossip_leave(&ns[2]); /* node 3 leaves */
+    pump(ns, 3, &gossips, &replies);
+    for (size_t i = 0; i < 2; i++) {
+        const member_t *m = mem_find(&ns[i], 3);
+        CHECK(m != NULL && m->state == STATE_LEFT);
+    }
+    CHECK_EQ_U64(ns[2].stats.sent[MSG_LEAVE], 2); /* pump bypasses drain_socket: no recv stats */
+
+    /* A LEFT member gets no more gossip: nothing is queued for node 3 after a round. */
+    gossip_round(&ns[0]);
+    gossip_round(&ns[1]);
+    {
+        sock_t s3 = {.fd = ns[2].fd};
+        CHECK(silent(&s3));
+    }
+    pump(ns, 3, &gossips, &replies);
+
+    for (size_t i = 0; i < 3; i++)
+        node_shutdown(&ns[i]);
+}
+
+/* `leave` sends LEAVE when node_run returns; `quit` does not (D13). */
+static void test_leave_vs_quit_run(void)
+{
+    static node_t lv, qt;
+    sock_t peer;
+    msg_t m;
+    struct sockaddr_in from;
+    FILE *out = tmpfile();
+
+    CHECK(out != NULL);
+    sock_open(&peer);
+
+    make_node(&qt, 100, 3);
+    add_member(&qt, 7, peer.port, STATE_ALIVE);
+    cli_handle_line(&qt, "quit", out);
+    node_run(&qt); /* running is already false: straight to the exit path */
+    CHECK_EQ_U64(qt.stats.sent[MSG_LEAVE], 0);
+    CHECK_EQ_U64(qt.exit_code, 0);
+    CHECK(silent(&peer));
+
+    make_node(&lv, 101, 3);
+    add_member(&lv, 7, peer.port, STATE_ALIVE);
+    cli_handle_line(&lv, "leave", out);
+    node_run(&lv);
+    CHECK_EQ_U64(lv.stats.sent[MSG_LEAVE], 1);
+    CHECK_EQ_U64(lv.exit_code, 0);
+    CHECK(recv_msg(peer.fd, &m, &from, WAIT_MS));
+    CHECK(m.type == MSG_LEAVE && m.sender_id == 101);
+
+    fclose(out);
+    sock_close(&peer);
+    node_shutdown(&qt);
+    node_shutdown(&lv);
+}
+
 int main(void)
 {
     log_init(LOG_WARN, 0); /* node_init and mem_* log at INFO; cap_begin raises it where needed */
@@ -1073,6 +1374,14 @@ int main(void)
     test_handle_join_id_conflict();
     test_handle_join_bad_count();
     test_join_end_to_end();
+    test_leave_sends_to_peers();
+    test_leave_not_joined();
+    test_leave_frozen();
+    test_leave_no_peers();
+    test_handle_leave();
+    test_leave_then_restart();
+    test_leave_three_nodes();
+    test_leave_vs_quit_run();
 
     TEST_MAIN_END();
 }

@@ -1,11 +1,10 @@
 /*
- * gossip.c - owner: Dev B.  Gossip round, message handling and JOIN
- * (issues #8, #9; spec 7.1, 7.2, 7.4).
+ * gossip.c - owner: Dev B.  Gossip round, message handling, JOIN and LEAVE
+ * (issues #8, #9, #11; spec 7.1, 7.2, 7.4).
  *
  * Push on every round to up to cfg.fanout random peers, pull through the
  * MSG_GOSSIP_REPLY that every MSG_GOSSIP and MSG_JOIN receives (D6).  Single
  * thread, no blocking calls, no malloc: all buffers are on the stack.
- * LEAVE (#11) is still a stub at the bottom of this file.
  */
 #include "gossip.h"
 
@@ -224,17 +223,60 @@ void gossip_handle_join(node_t *n, const msg_t *m, const struct sockaddr_in *fro
     send_sample(n, from, MSG_GOSSIP_REPLY);
 }
 
-/* ---- STUBS: replaced by their own issues -------------------------------------------- */
+/* ---- LEAVE (#11, spec 7.4, F6, F7, D3, D4, D10, D13) ---------------------------------- */
 
-/* STUB until #11: the real handler merges the single STATE_LEFT record. */
-void gossip_handle_leave(node_t *n, const msg_t *m)
-{
-    (void)n;
-    (void)m;
-}
-
-/* STUB until #11: the real function sends MSG_LEAVE to up to fanout peers. */
+/*
+ * Orderly exit.  self becomes LEFT with heartbeat++ first, so our LEFT record is
+ * the newest one anywhere (note of #11), then a one-record MSG_LEAVE goes to up
+ * to cfg.fanout peers.  The rest of the network learns it by gossip: LEFT
+ * records are part of mem_sample (D15).  Sent even while frozen (D10):
+ * node_send lets it through because n->leaving is set.
+ */
 void gossip_leave(node_t *n)
 {
-    (void)n;
+    member_t peers[MAX_NODES];
+    size_t k = n->cfg.fanout;
+
+    if (!n->joined) { /* never in the network: nobody to tell */
+        LOG_D("leave: not joined, no LEAVE sent");
+        return;
+    }
+
+    n->self.state = STATE_LEFT;
+    n->self.heartbeat++;
+    n->self.last_update_ms = now_ms();
+
+    if (k > MAX_NODES) {
+        k = MAX_NODES;
+    }
+    size_t npeers = k == 0 ? 0 : mem_pick_peers(n, peers, k);
+    if (npeers == 0) {
+        LOG_D("leave: no peers, no LEAVE sent");
+        return;
+    }
+
+    for (size_t i = 0; i < npeers; i++) {
+        struct sockaddr_in to;
+
+        net_addr_from_member(&peers[i], &to);
+        node_send(n, &to, MSG_LEAVE, &n->self, 1);
+    }
+    LOG_I("leaving: LEAVE sent to %zu peers", npeers);
+}
+
+/*
+ * The single STATE_LEFT record goes through mem_upsert: rule 4 of D3 sets LEFT
+ * whatever the heartbeat, rule 3b on a newer record, rule 2 keeps an unknown
+ * sender as a LEFT tombstone.  mem_log_transition logs the change (D18).  No
+ * answer (D6).  The decoder already checks the shape (D7); repeated here so a
+ * direct call cannot merge a foreign or non-LEFT record.
+ */
+void gossip_handle_leave(node_t *n, const msg_t *m)
+{
+    if (m->count != 1 || m->entries[0].node_id != m->sender_id ||
+        m->entries[0].state != STATE_LEFT) {
+        LOG_D("ignoring malformed MSG_LEAVE from node %u", (unsigned)m->sender_id);
+        return;
+    }
+    (void)mem_upsert(n, &m->entries[0], now_ms());
 }
