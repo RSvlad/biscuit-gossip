@@ -5,11 +5,12 @@
 #   make test            -> unit tests         (SAN=1 adds ASan + UBSan)
 #   make itest           -> integration scenarios tests/integration/s*.sh
 #   make itest-san       -> the same scenarios against ./biscuitd-debug
+#   make argtest         -> tests/cli_args.sh: invalid command lines exit 2 (ARGTEST_BIN=./biscuitd-debug)
 #   make valgrind        -> unit tests (and ./biscuitd-vg) under Valgrind, any finding fails
 #   make cppcheck        -> static analysis, any finding fails
 #   make lint            -> tests/lint.sh project rules (no malloc, no printf, ...)
 #   make strict          -> extra warnings (-Wshadow ...), compile only, not part of check
-#   make check           -> clean, all, test, test SAN=1, lint, cppcheck, valgrind
+#   make check           -> clean, all, test, test SAN=1, argtest, lint, cppcheck, valgrind
 #   make clean
 #
 # EXTRA_CFLAGS is appended to every build, e.g. make test EXTRA_CFLAGS=-DMAX_NODES=128.
@@ -64,7 +65,7 @@ endif
 TST_LIB_OBJS := $(patsubst src/%.c,$(TST_DIR)/%.o,$(LIB_SRCS))
 TST_BINS     := $(patsubst tests/%.c,$(TST_DIR)/%,$(TESTS))
 
-.PHONY: all debug test itest itest-san valgrind cppcheck lint strict check clean
+.PHONY: all debug test argtest itest itest-san valgrind cppcheck lint strict check clean
 .DEFAULT_GOAL := all
 .SECONDARY: # keep intermediate objects (test .o files) between runs
 
@@ -154,9 +155,15 @@ check:
 	$(MAKE) all
 	$(MAKE) test
 	$(MAKE) test SAN=1
+	$(MAKE) argtest
 	$(MAKE) lint
 	$(MAKE) cppcheck
 	$(MAKE) valgrind
+
+# Command line (#12): >= 20 invalid invocations -> exit 2, plus the literal spec 8 command.
+ARGTEST_BIN ?= ./biscuitd
+argtest: $(ARGTEST_BIN)
+	BIN=$(ARGTEST_BIN) bash tests/cli_args.sh
 
 itest:
 	@fail=0; ran=0; \

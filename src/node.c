@@ -426,7 +426,7 @@ static bool handle_stdin(node_t *n, line_buf_t *lb, short revents)
 
 /* ---- main loop (spec 4.1) --------------------------------------------------------- */
 
-void node_run(node_t *n)
+int node_run(node_t *n)
 {
     struct pollfd fds[2];
     line_buf_t lb;
@@ -455,12 +455,14 @@ void node_run(node_t *n)
         if (ready < 0) {
             if (errno != EINTR) { /* EINTR is normal: just fall through to the flag check */
                 LOG_E("poll failed: %s", strerror(errno));
+                n->exit_code = 1; /* D17: error during operation */
                 n->running = false;
                 break;
             }
         } else if (ready > 0) {
             if (fds[0].revents & POLLNVAL) {
                 LOG_E("UDP socket is invalid");
+                n->exit_code = 1; /* D17: error during operation */
                 n->running = false;
                 break;
             }
@@ -503,10 +505,14 @@ void node_run(node_t *n)
         }
     }
 
-    /* JOIN exhausted (exit_code 3) never sets leaving: we were never in the network. */
+    /*
+     * LEAVE only on an orderly leave.  JOIN exhausted (3): we were never in the
+     * network.  Loop error (1): the socket is unusable, so no LEAVE is attempted.
+     */
     if (n->leaving && n->exit_code == 0) {
         gossip_leave(n);
     }
     LOG_I("node stop: %s, exit code %d",
           n->exit_code != 0 ? "error" : (n->leaving ? "leave" : "quit"), n->exit_code);
+    return n->exit_code;
 }

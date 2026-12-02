@@ -73,9 +73,14 @@ make clean
 
 ```bash
 scripts/run_factory.sh start          # 7 станица, свака зна само seed (чвор 1)
-scripts/cluster.sh send 2 list        # команда чвору 2
+scripts/run_factory.sh start --tmux   # исто, плус tmux сесија „biscuit“ са 7 панела
+scripts/cluster.sh cmd 2 list         # команда чвору 2, чека и исписује одговор
+scripts/cluster.sh start --nodes 20   # произвољан број чворова (порт = 9001 + id - 1)
+scripts/cluster.sh kill 4             # пад (SIGKILL); `start-one 4` га враћа са истим ID-ем/портом
 scripts/run_factory.sh stop
 ```
+
+`scripts/cluster.sh help` описује све подкоманде и променљиве окружења (`BIN`, `WRAP`, `RUN_DIR`, `BASE_PORT`, `HOST`). Фајлови чворова су у `run/` (`node-ID.log` = stderr, `node-ID.out` = stdout, `node-ID.in` = FIFO за stdin). На WSL-у, ако је репозиторијум на `/mnt/c`, FIFO-ови нису подржани: `export RUN_DIR=/tmp/biscuit-run`.
 
 Команде у процесу (stdin): `list`, `stats`, `fail`, `recover`, `leave`, `quit`, `help`.
 
@@ -171,10 +176,20 @@ DEAD    --(стиже већа инкарнација)-> ALIVE
 ```bash
 ./biscuitd --id 3 --role oven --bind 127.0.0.1:9003 --seed 127.0.0.1:9001 \
   [--gossip-ms 1000] [--fanout 3] [--suspect-ms 5000] \
-  [--fail-ms 10000] [--cleanup-ms 30000] [--loss 0.0] [--verbose]
+  [--fail-ms 10000] [--cleanup-ms 30000] [--loss 0.0] [--verbose] \
+  [--rng-seed N] [--help]
 ```
 
 `--loss p` (0.0–1.0) симулира губитак датаграма при слању — за тестове.
+
+Правила валидације (свака грешка: порука на `stderr` + упутство, излазни код `2`, сокет се не отвара; `make argtest`):
+
+- `--id`, `--role`, `--bind` су обавезни. `--id` је децимални цео број `1 … 4294967294` (`0` и `0xFFFFFFFF` су резервисани као „нема чвора“).
+- `--role`: `mixer|roller|cutter|oven|cooler|packer|monitor`, без обзира на велика/мала слова.
+- `--bind`/`--seed`: `a.b.c.d:port`, без `0.0.0.0` (Д8); `--seed` не сме бити једнак `--bind`.
+- `--gossip-ms ≥ 10`, `--fanout` у `1 … MAX_NODES-1`, `--loss` у `[0.0, 1.0]` (без `nan`/`inf`/експонента), `suspect-ms < fail-ms < cleanup-ms`. Ако је `suspect-ms < 2 × gossip-ms`, исписује се само упозорење.
+- Непозната опција, поновљена опција, опција без вредности и вишак позиционих аргумената су грешка.
+- `--rng-seed N` чини покретање поновљивим (мерења); `--help` исписује упутство на `stdout` и излази са `0`.
 
 Излаз `list` (формат је **уговор**, види Д16; скрипте га парсирају):
 
