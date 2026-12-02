@@ -33,6 +33,10 @@ typedef enum { LOG_ERROR, LOG_WARN, LOG_INFO, LOG_DEBUG } log_level_t;
 void log_init(log_level_t level, uint32_t node_id);
 void log_write(log_level_t level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
+/* True when a message at `level` would be written; lets callers skip building
+ * arguments (address formatting...) for a DEBUG line that is filtered out. */
+bool log_enabled(log_level_t level);
+
 #define LOG_E(...) log_write(LOG_ERROR, __VA_ARGS__)
 #define LOG_W(...) log_write(LOG_WARN, __VA_ARGS__)
 #define LOG_I(...) log_write(LOG_INFO, __VA_ARGS__)

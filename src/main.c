@@ -431,11 +431,8 @@ int main(int argc, char **argv)
         LOG_W("suspect-ms %u is less than 2 x gossip-ms %u: expect false SUSPECTs",
               (unsigned)a.cfg.suspect_ms, (unsigned)a.cfg.gossip_ms);
     }
-    LOG_D("config: gossip %ums, fanout %u, suspect %ums, fail %ums, cleanup %ums, loss %.3f%s",
-          (unsigned)a.cfg.gossip_ms, (unsigned)a.cfg.fanout, (unsigned)a.cfg.suspect_ms,
-          (unsigned)a.cfg.fail_ms, (unsigned)a.cfg.cleanup_ms, a.cfg.loss,
-          a.cfg.has_seed ? "" : ", no seed (first node)");
 
+    /* node_init logs the effective configuration as one INFO line ("node start: ...", #14). */
     if (node_init(&node, &a.cfg, a.id, a.role) != 0) {
         return 1; /* reason logged by node_init / net_open */
     }

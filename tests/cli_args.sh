@@ -115,7 +115,7 @@ n=$((n + 1))
     --gossip-ms 1000 --fanout 3 --suspect-ms 5000 --fail-ms 10000 --cleanup-ms 30000 \
     --loss 0.0 --verbose >"$TMP/out" 2>"$TMP/err"
 rc=$?
-if [ $rc -eq 0 ] && grep -q "node 3 OVEN listening on 127.0.0.1:9003" "$TMP/err"; then
+if [ $rc -eq 0 ] && grep -q "node start: id=3 role=OVEN bind=127.0.0.1:9003 " "$TMP/err"; then
     echo "ok   [spec 8 command]"
 else
     fail=1
