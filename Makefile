@@ -165,18 +165,14 @@ ARGTEST_BIN ?= ./biscuitd
 argtest: $(ARGTEST_BIN)
 	BIN=$(ARGTEST_BIN) bash tests/cli_args.sh
 
-itest:
-	@fail=0; ran=0; \
-	for s in tests/integration/s*.sh; do \
-	    [ -e "$$s" ] || continue; \
-	    ran=$$((ran + 1)); \
-	    echo "== $$s"; \
-	    bash "$$s" || { fail=1; [ -n "$$ITEST_KEEP_GOING" ] || break; }; \
-	done; \
-	if [ $$ran -eq 0 ]; then echo "no integration scenarios yet"; fi; \
-	exit $$fail
+# Integration scenarios (#16): every tests/integration/s*.sh, PASS/FAIL table at
+# the end; stops at the first failure unless ITEST_KEEP_GOING=1.  BIN selects the
+# node binary (tests/integration/lib.sh -> scripts/cluster.sh).
+BIN ?= ./biscuitd
+itest: $(BIN)
+	BIN=$(BIN) bash tests/integration/run.sh
 
-# Scenarios against the ASan/UBSan binary (tests/integration/lib.sh reads BIN).
+# Scenarios against the ASan/UBSan binary.
 itest-san: biscuitd-debug
 	$(MAKE) itest BIN=./biscuitd-debug
 
