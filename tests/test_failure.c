@@ -174,6 +174,11 @@ static void test_left_removed_after_cleanup(void)
     CHECK(state_of(&n, 4) == STATE_LEFT);
     failure_check(&n, 2000 + 30001);
     CHECK(state_of(&n, 4) == -1);
+
+    /* D19: a peer that has not removed it yet cannot gossip it back in */
+    member_t again = mk(4, STATE_LEFT, 1, 10, 0);
+    CHECK(mem_upsert(&n, &again, 2000 + 30002) == MEM_IGNORED);
+    CHECK(state_of(&n, 4) == -1);
 }
 
 static void test_self_never_touched(void)

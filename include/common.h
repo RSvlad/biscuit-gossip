@@ -117,10 +117,19 @@ typedef struct {
 
 /* ---- Node state ------------------------------------------------------------ */
 
+/* A DEAD/LEFT record that was removed from the table (D19). */
+typedef struct {
+    uint32_t node_id;
+    uint32_t incarnation; /* records with this or an older incarnation stay out */
+} removed_t;
+
 typedef struct {
     member_t self;             /* D1: NOT part of table[] */
     member_t table[MAX_NODES]; /* other members sorted by node_id; first `count` used */
     size_t count;              /* used entries in table[] (capacity MAX_NODES - 1) */
+    removed_t removed[MAX_NODES]; /* D19: removed tombstones, ring of the last MAX_NODES */
+    size_t removed_count;         /* used entries in removed[] (<= MAX_NODES) */
+    size_t removed_next;          /* ring position of the next new entry */
 
     config_t cfg;
     stats_t stats;

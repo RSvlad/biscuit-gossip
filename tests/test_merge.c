@@ -358,6 +358,76 @@ static void test_order_independence(void)
     run_property(true, 8);
 }
 
+/* D19: a removed tombstone is not gossiped back in; a restart (greater incarnation) is. */
+static void test_removed_tombstone_stays_out(void)
+{
+    static node_t n;
+    static const uint8_t tomb[] = {STATE_DEAD, STATE_LEFT};
+    for (size_t i = 0; i < 2; i++) {
+        seed(&n, tomb[i], 5, 40);
+        mem_remove(&n, 4);
+        CHECK(mem_find(&n, 4) == NULL);
+
+        member_t again = mk(4, tomb[i], 5, 40); /* a peer that still has it */
+        CHECK(mem_upsert(&n, &again, 200) == MEM_IGNORED);
+        member_t stale = mk(4, STATE_ALIVE, 5, 99); /* same incarnation, late heartbeat */
+        CHECK(mem_upsert(&n, &stale, 201) == MEM_IGNORED);
+        member_t older = mk(4, STATE_DEAD, 4, 1);
+        CHECK(mem_upsert(&n, &older, 202) == MEM_IGNORED);
+        CHECK(mem_find(&n, 4) == NULL);
+
+        member_t restarted = mk(4, STATE_ALIVE, 6, 1);
+        CHECK(mem_upsert(&n, &restarted, 203) == MEM_ADDED);
+        const member_t *m = mem_find(&n, 4);
+        CHECK(m != NULL && m->state == STATE_ALIVE && m->incarnation == 6);
+    }
+
+    /* Removing an ALIVE record (not a tombstone) is not remembered. */
+    seed(&n, STATE_ALIVE, 5, 40);
+    mem_remove(&n, 4);
+    member_t e = mk(4, STATE_ALIVE, 5, 41);
+    CHECK(mem_upsert(&n, &e, 300) == MEM_ADDED);
+
+    /* mem_init forgets everything. */
+    seed(&n, STATE_DEAD, 5, 40);
+    mem_remove(&n, 4);
+    member_t self = n.self;
+    mem_init(&n, &self);
+    CHECK_EQ_U64(n.removed_count, 0);
+    member_t d = mk(4, STATE_DEAD, 5, 40);
+    CHECK(mem_upsert(&n, &d, 400) == MEM_ADDED);
+}
+
+/* D19: the memory is a bounded ring; one entry per id. */
+static void test_removed_ring_bounded(void)
+{
+    static node_t n;
+    fresh(&n);
+    for (uint32_t id = 1; id <= MAX_NODES + 5; id++) {
+        member_t m = mk(id, STATE_DEAD, 1, 1);
+        CHECK(mem_insert(&n, &m) == 0);
+        mem_remove(&n, id);
+    }
+    CHECK_EQ_U64(n.removed_count, MAX_NODES);
+    /* the newest ids are remembered, the oldest have been pushed out */
+    member_t newest = mk(MAX_NODES + 5, STATE_DEAD, 1, 1);
+    CHECK(mem_upsert(&n, &newest, 10) == MEM_IGNORED);
+    member_t kept = mk(6, STATE_DEAD, 1, 1);
+    CHECK(mem_upsert(&n, &kept, 10) == MEM_IGNORED);
+    member_t oldest = mk(5, STATE_DEAD, 1, 1);
+    CHECK(mem_upsert(&n, &oldest, 10) == MEM_ADDED);
+
+    /* the same id removed twice keeps one entry with the greater incarnation */
+    fresh(&n);
+    for (uint32_t inc = 1; inc <= 3; inc++) {
+        member_t m = mk(7, STATE_LEFT, inc, 1);
+        CHECK(mem_insert(&n, &m) == 0);
+        mem_remove(&n, 7);
+    }
+    CHECK_EQ_U64(n.removed_count, 1);
+    CHECK_EQ_U64(n.removed[0].incarnation, 3);
+}
+
 int main(void)
 {
     test_self_ignored();
@@ -371,5 +441,7 @@ int main(void)
     test_left_from_owner();
     test_idempotent();
     test_order_independence();
+    test_removed_tombstone_stays_out();
+    test_removed_ring_bounded();
     TEST_MAIN_END();
 }
