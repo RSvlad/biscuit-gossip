@@ -251,7 +251,7 @@ static bool join_active(const node_t *n)
 }
 
 /* Milliseconds until the nearest timer, never negative, at most MAX_POLL_MS. */
-static int ms_until_next_timer(const node_t *n, uint64_t now)
+int node_ms_until_next_timer(const node_t *n, uint64_t now)
 {
     uint64_t next = now + MAX_POLL_MS;
 
@@ -270,7 +270,7 @@ static int ms_until_next_timer(const node_t *n, uint64_t now)
 }
 
 /* Called when now >= deadline.  D11: if more than one period late, restart from now. */
-static uint64_t advance_deadline(uint64_t deadline, uint64_t now, uint64_t period)
+uint64_t node_advance_deadline(uint64_t deadline, uint64_t now, uint64_t period)
 {
     if (now - deadline > period) {
         return now + period;
@@ -296,7 +296,7 @@ static const char *decode_error_name(int rc)
 }
 
 /* Reads up to MAX_DGRAMS_PER_ITER datagrams (until EAGAIN) and dispatches the valid ones. */
-static void drain_socket(node_t *n)
+void node_drain_socket(node_t *n)
 {
     uint8_t buf[MAX_DATAGRAM + 1]; /* +1: a longer datagram is detectable (net.h) */
     struct sockaddr_in from;
@@ -353,14 +353,8 @@ static void drain_socket(node_t *n)
 
 /* ---- stdin ---------------------------------------------------------------------- */
 
-typedef struct {
-    char buf[CLI_MAX_LINE + 1];
-    size_t len;
-    bool discarding; /* inside a line that was too long: skip up to the next '\n' */
-} line_buf_t;
-
 /* Assembles lines from arbitrary chunks (partial lines are kept) and runs each complete one. */
-static void feed_stdin(node_t *n, line_buf_t *lb, const char *data, size_t len)
+void node_feed_stdin(node_t *n, node_line_buf_t *lb, const char *data, size_t len, FILE *out)
 {
     for (size_t i = 0; i < len && n->running; i++) {
         char c = data[i];
@@ -382,8 +376,8 @@ static void feed_stdin(node_t *n, line_buf_t *lb, const char *data, size_t len)
             lb->discarding = false;
             lb->len = 0;
             LOG_W("stdin line longer than %d bytes discarded", CLI_MAX_LINE);
-            fputs("ERR line too long\n", stdout); /* answer promised by cli.h */
-            fflush(stdout);
+            fputs("ERR line too long\n", out); /* answer promised by cli.h */
+            fflush(out);
             continue;
         }
 
@@ -392,13 +386,23 @@ static void feed_stdin(node_t *n, line_buf_t *lb, const char *data, size_t len)
         }
         lb->buf[lb->len] = '\0';
         lb->len = 0;
-        cli_handle_line(n, lb->buf, stdout);
-        fflush(stdout);
+        cli_handle_line(n, lb->buf, out);
+        fflush(out);
     }
 }
 
+void node_stdin_eof(node_t *n, node_line_buf_t *lb, FILE *out)
+{
+    /* Decision (#37): an unterminated last line runs as if it ended with '\n'. */
+    if (lb->discarding || lb->len > 0) {
+        node_feed_stdin(n, lb, "\n", 1, out);
+    }
+    lb->len = 0;
+    lb->discarding = false;
+}
+
 /* One read() on stdin.  Returns false when stdin must not be polled any more (D9). */
-static bool handle_stdin(node_t *n, line_buf_t *lb, short revents)
+static bool handle_stdin(node_t *n, node_line_buf_t *lb, short revents)
 {
     char chunk[STDIN_CHUNK];
     ssize_t r;
@@ -410,7 +414,7 @@ static bool handle_stdin(node_t *n, line_buf_t *lb, short revents)
 
     r = read(STDIN_FILENO, chunk, sizeof chunk);
     if (r > 0) {
-        feed_stdin(n, lb, chunk, (size_t)r);
+        node_feed_stdin(n, lb, chunk, (size_t)r, stdout);
         return true;
     }
     if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -419,6 +423,7 @@ static bool handle_stdin(node_t *n, line_buf_t *lb, short revents)
     if (r < 0) {
         LOG_W("stdin read failed: %s; CLI disabled", strerror(errno));
     } else {
+        node_stdin_eof(n, lb, stdout); /* run an unterminated last line */
         LOG_D("stdin closed (EOF); CLI disabled, node keeps running");
     }
     return false; /* EOF/error: do not shut the node down (D9) */
@@ -429,7 +434,7 @@ static bool handle_stdin(node_t *n, line_buf_t *lb, short revents)
 int node_run(node_t *n)
 {
     struct pollfd fds[2];
-    line_buf_t lb;
+    node_line_buf_t lb;
 
     memset(&lb, 0, sizeof lb);
     install_signals();
@@ -449,7 +454,7 @@ int node_run(node_t *n)
         }
 
         uint64_t now = now_ms();
-        int timeout = ms_until_next_timer(n, now);
+        int timeout = node_ms_until_next_timer(n, now);
         int ready = poll(fds, 2, timeout);
 
         if (ready < 0) {
@@ -467,7 +472,7 @@ int node_run(node_t *n)
                 break;
             }
             if (fds[0].revents & (POLLIN | POLLERR)) {
-                drain_socket(n);
+                node_drain_socket(n);
             }
             if (fds[1].fd >= 0 &&
                 (fds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
@@ -491,12 +496,13 @@ int node_run(node_t *n)
             if (now >= n->next_gossip_at) {
                 gossip_round(n);
                 n->stats.rounds++;
-                n->next_gossip_at = advance_deadline(n->next_gossip_at, now, n->cfg.gossip_ms);
+                n->next_gossip_at =
+                    node_advance_deadline(n->next_gossip_at, now, n->cfg.gossip_ms);
             }
             if (now >= n->next_failure_check_at) {
                 failure_check(n, now);
                 n->next_failure_check_at =
-                    advance_deadline(n->next_failure_check_at, now, n->cfg.gossip_ms);
+                    node_advance_deadline(n->next_failure_check_at, now, n->cfg.gossip_ms);
             }
         }
 
