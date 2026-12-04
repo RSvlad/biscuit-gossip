@@ -20,8 +20,39 @@ static size_t lower_bound(const node_t *n, uint32_t id)
     return lo;
 }
 
+static removed_t *find_removed(node_t *n, uint32_t id)
+{
+    for (size_t i = 0; i < n->removed_count; i++)
+        if (n->removed[i].node_id == id)
+            return &n->removed[i];
+    return NULL;
+}
+
+/*
+ * D19: a removed DEAD/LEFT record is remembered (id, incarnation), so that a peer
+ * that has not removed it yet cannot gossip it back in.  Bounded: a ring of the
+ * last MAX_NODES removals; one entry per id.
+ */
+static void remember_removed(node_t *n, const member_t *m)
+{
+    if (m->state != STATE_DEAD && m->state != STATE_LEFT)
+        return;
+    removed_t *r = find_removed(n, m->node_id);
+    if (r == NULL) {
+        r = &n->removed[n->removed_next];
+        n->removed_next = (n->removed_next + 1) % MAX_NODES;
+        if (n->removed_count < MAX_NODES)
+            n->removed_count++;
+        r->node_id = m->node_id;
+        r->incarnation = m->incarnation;
+    } else if (m->incarnation > r->incarnation) {
+        r->incarnation = m->incarnation;
+    }
+}
+
 static void remove_at(node_t *n, size_t idx)
 {
+    remember_removed(n, &n->table[idx]);
     memmove(&n->table[idx], &n->table[idx + 1], (n->count - idx - 1) * sizeof n->table[0]);
     n->count--;
     memset(&n->table[n->count], 0, sizeof n->table[0]); /* no stale record past count */
@@ -31,6 +62,9 @@ void mem_init(node_t *n, const member_t *self)
 {
     memset(n->table, 0, sizeof n->table);
     n->count = 0;
+    memset(n->removed, 0, sizeof n->removed);
+    n->removed_count = 0;
+    n->removed_next = 0;
     n->self = *self;
 }
 
@@ -112,8 +146,13 @@ int mem_upsert(node_t *n, const member_t *e, uint64_t now_ms)
 
     member_t *m = mem_find(n, e->node_id);
 
-    /* 2. Unknown member: insert; DEAD/LEFT are kept as tombstones, the rest is ALIVE. */
+    /* 2. Unknown member: insert; DEAD/LEFT are kept as tombstones, the rest is ALIVE.
+     * D19: not an incarnation whose tombstone we already removed (only a restart,
+     * i.e. a greater incarnation, brings the id back). */
     if (m == NULL) {
+        const removed_t *r = find_removed(n, e->node_id);
+        if (r != NULL && e->incarnation <= r->incarnation)
+            return MEM_IGNORED;
         member_t rec = *e;
         rec.state = (e->state == STATE_DEAD || e->state == STATE_LEFT) ? e->state : STATE_ALIVE;
         rec.last_update_ms = now_ms;

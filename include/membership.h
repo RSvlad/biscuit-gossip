@@ -50,7 +50,9 @@ int mem_upsert(node_t *n, const member_t *e, uint64_t now_ms);
  */
 int mem_insert(node_t *n, const member_t *e);
 
-/* Removes a member by id (shifts the array down).  An unknown id is not an error. */
+/* Removes a member by id (shifts the array down).  An unknown id is not an error.
+ * A removed DEAD/LEFT record is remembered (D19): mem_upsert then ignores that id
+ * up to the removed incarnation.  Eviction by mem_insert (D14) does the same. */
 void mem_remove(node_t *n, uint32_t id);
 
 /*
