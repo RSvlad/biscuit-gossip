@@ -27,10 +27,16 @@
 #   all_see_all N ID...          every ID reports alive=N (all N members ALIVE)
 #   others_than X ID...          prints the IDs without X
 #   node_log ID                  path of the node's log (stderr, D9)
+#   reset_logs                   delete node logs/outputs of earlier runs
+#   stat_of ID KEY               one value of the node's `stats`
+#   count_lines REGEX            number of matching lines in all node logs
 #   first_transition_ms LOG TARGET FROM TO [SINCE]
 #                                epoch ms of the first D18 line
 #                                "member TARGET ROLE: FROM -> TO" at or after
-#                                SINCE (ms); FROM/TO may be '*'; exit 1 if none
+#                                SINCE (ms); TARGET/FROM/TO may be '*'; exit 1
+#                                if none
+#   last_transition_ms LOG TARGET FROM TO [SINCE]
+#                                the same for the latest such line
 #   start_converged N [-- ARGS]  start N nodes and require full convergence
 #                                within CONVERGE_MAX_S (10 s); the measured
 #                                seconds are left in CONVERGE_S (fails itself,
@@ -125,26 +131,48 @@ others_than() {
 
 node_log() { echo "$RUN_ABS/node-$1.log"; }
 
-# Log lines start with "[HH:MM:SS.mmm]" in local time (util.c, display only);
-# they are mapped onto today's date, a time later than one hour from now
-# belongs to yesterday (a run across midnight).
-first_transition_ms() {
-    local log=$1 target=$2 from=$3 to=$4 since=${5:-0} midnight now
+# Removes the logs and stdout files of earlier runs (start-one appends to them).
+reset_logs() { rm -f "$RUN_ABS"/node-*.log "$RUN_ABS"/node-*.out; }
+
+# stat_of ID KEY: one value from `stats` (D16: "key value" lines, then "# end").
+stat_of() {
+    cluster cmd "$1" stats 2>/dev/null | awk -v k="$2" '$1 == k { print $2; found = 1 } END { exit !found }'
+}
+
+# count_lines REGEX: matching lines over all node logs (0 when none).
+count_lines() { cat "$RUN_ABS"/node-*.log 2>/dev/null | grep -c -E -- "$1" || true; }
+
+# transition_ms first|last LOG TARGET FROM TO [SINCE]: the one parser of D18
+# lines.  Log lines start with "[HH:MM:SS.mmm]" in local time (util.c, display
+# only); they are mapped onto today's date, a time later than one hour from now
+# belongs to yesterday (a run across midnight).  TARGET/FROM/TO may be '*'.
+transition_ms() {
+    local which=$1 log=$2 target=$3 from=$4 to=$5 since=${6:-0} midnight now
     [[ -r $log ]] || return 1
     midnight=$(($(date -d 'today 00:00' +%s) * 1000))
     now=$(now_ms)
+    [[ $target == '*' ]] && target='[0-9]+'
     [[ $from == '*' ]] && from='[A-Z]+'
     [[ $to == '*' ]] && to='[A-Z]+'
     awk -v re="member $target [A-Z?]+: $from -> $to [(]" -v mid="$midnight" \
-        -v now="$now" -v since="$since" '
+        -v now="$now" -v since="$since" -v which="$which" '
         $0 ~ re && match($0, /^\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]\]/) {
             h = substr($0, 2, 2); m = substr($0, 5, 2); s = substr($0, 8, 2); f = substr($0, 11, 3)
             ts = mid + ((h * 60 + m) * 60 + s) * 1000 + f
             if (ts > now + 3600000) ts -= 86400000
-            if (ts >= since) { printf "%d\n", ts; found = 1; exit }
+            if (ts < since) next
+            if (which == "first") { printf "%d\n", ts; found = 1; exit }
+            if (!found || ts > last) last = ts
+            found = 1
         }
-        END { exit found ? 0 : 1 }' "$log"
+        END {
+            if (which == "last" && found) printf "%d\n", last
+            exit found ? 0 : 1
+        }' "$log"
 }
+
+first_transition_ms() { transition_ms first "$@"; }
+last_transition_ms() { transition_ms last "$@"; }
 
 # wait_transition TIMEOUT_S SINCE TARGET TO POLL_RE ID...
 # Waits until every ID has seen TARGET change to TO.  The time of each comes
