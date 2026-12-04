@@ -14,8 +14,11 @@
 # (default results/convergence.csv).  --suspect-ms/--fail-ms/--cleanup-ms are
 # scaled with G (5x, 10x, 30x as in the defaults 1000/5000/10000/30000) so that
 # a short round does not cause false suspicions; rounds are the measure that does
-# not depend on the length of a second.  Environment: as for cluster.sh (BIN,
-# RUN_DIR, BASE_PORT, HOST).
+# not depend on the length of a second.  --nodes and --fanout go together and
+# cannot be combined with --matrix/--quick.  Environment: as for cluster.sh (BIN,
+# RUN_DIR, BASE_PORT, HOST), plus POLL_S = seconds between two convergence checks
+# of the logs (default 0.1; every check runs awk on up to N logs, so a longer
+# interval loads the machine less; the times themselves come from the logs).
 #
 # One run:
 #   1. `cluster.sh start --nodes N` (node 1 first, the others 50 ms apart, all
@@ -61,7 +64,7 @@ die() {
 
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; }
 
-nodes="" fanout="" runs="" gossip_ms=100 out=results/convergence.csv mode=matrix
+nodes="" fanout="" runs="" gossip_ms=100 out=results/convergence.csv mode=matrix mode_flag=""
 while (($# > 0)); do
     case $1 in
     --nodes) nodes=${2:-}; shift 2 || die "--nodes needs a value" ;;
@@ -69,8 +72,8 @@ while (($# > 0)); do
     --runs) runs=${2:-}; shift 2 || die "--runs needs a value" ;;
     --gossip-ms) gossip_ms=${2:-}; shift 2 || die "--gossip-ms needs a value" ;;
     --out) out=${2:-}; shift 2 || die "--out needs a value" ;;
-    --matrix) mode=matrix; shift ;;
-    --quick) mode=quick; shift ;;
+    --matrix) mode=matrix; mode_flag=$1; shift ;;
+    --quick) mode=quick; mode_flag=$1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) die "unknown argument '$1' (try --help)" ;;
     esac
@@ -79,10 +82,14 @@ is_uint() { [[ $1 =~ ^[1-9][0-9]*$ ]]; }
 is_uint "$gossip_ms" || die "--gossip-ms must be a positive integer"
 [[ -z $runs ]] || is_uint "$runs" || die "--runs must be a positive integer"
 if [[ -n $nodes || -n $fanout ]]; then
+    [[ -n $nodes && -n $fanout ]] || die "--nodes and --fanout go together (one cell)"
+    [[ -z $mode_flag ]] || die "$mode_flag cannot be combined with --nodes/--fanout"
     is_uint "$nodes" && ((nodes >= 2)) || die "--nodes must be >= 2"
     is_uint "$fanout" || die "--fanout must be a positive integer"
     mode=cell
 fi
+POLL_S=${POLL_S:-0.1}
+[[ $POLL_S =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "POLL_S must be a number of seconds"
 [[ -x $BIN ]] || die "node binary '$BIN' not found (run make first)"
 
 NODE_ARGS=(--gossip-ms "$gossip_ms" --suspect-ms $((gossip_ms * 5)) --fail-ms $((gossip_ms * 10))
@@ -91,7 +98,10 @@ HEADER="n,fanout,run,ms,rounds,sent_per_node,bytes_per_node,gossip_ms,msgs_per_r
 
 now_ms() { date +%s%3N; }
 
-# Epoch ms of "[HH:MM:SS.mmm]" log stamps (local time of today, see lib.sh).
+# Epoch ms of "[HH:MM:SS.mmm]" log stamps: local time mapped onto today, a time
+# more than one hour ahead belongs to yesterday (see lib.sh).  Midnight is taken
+# anew for every call, so a run across midnight is mapped correctly.
+midnight_ms() { echo $(($(date -d 'today 00:00' +%s) * 1000)); }
 log_ms_awk='function ts(line,   t) {
     t = mid + ((substr(line, 2, 2) * 60 + substr(line, 5, 2)) * 60 + substr(line, 8, 2)) * 1000 + substr(line, 11, 3)
     if (t > now + 3600000) t -= 86400000
@@ -101,7 +111,7 @@ log_ms_awk='function ts(line,   t) {
 # Prints "count last_ms" for one log: distinct members learned (NEW -> ALIVE)
 # and the time of the latest such line.
 learned() {
-    awk -v mid="$MIDNIGHT" -v now="$(now_ms)" "$log_ms_awk"'
+    awk -v mid="$(midnight_ms)" -v now="$(now_ms)" "$log_ms_awk"'
         / member [0-9]+ [A-Z?]+: NEW -> ALIVE / {
             id = $0; sub(/.* member /, "", id); sub(/ .*/, "", id)
             if (!(id in seen)) { seen[id] = 1; cnt++ }
@@ -123,8 +133,7 @@ run_once() {
     rm -f "$RUN_ABS"/node-*.log "$RUN_ABS"/node-*.out # stale logs of a bigger earlier run
     "$CLUSTER" start --nodes "$n" -- --fanout "$k" "${NODE_ARGS[@]}" >/dev/null ||
         die "start --nodes $n failed"
-    MIDNIGHT=$(($(date -d 'today 00:00' +%s) * 1000))
-    t0=$(awk -v mid="$MIDNIGHT" -v now="$(now_ms)" "$log_ms_awk"'
+    t0=$(awk -v mid="$(midnight_ms)" -v now="$(now_ms)" "$log_ms_awk"'
         / node start: / { print ts($0); exit }' "$RUN_ABS/node-$n.log")
     [[ -n $t0 ]] || die "no 'node start:' line in node $n's log"
 
@@ -143,7 +152,7 @@ run_once() {
         done
         ((all == 1)) && break
         (($(now_ms) < deadline)) || die "N=$n FANOUT=$k run $run: no convergence (node $id knows $c of $((n - 1)))"
-        sleep 0.1
+        sleep "$POLL_S"
     done
 
     for ((id = 1; id <= n; id++)); do
