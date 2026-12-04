@@ -5,6 +5,7 @@
  * that waits is a poll() timeout computed from the timers (spec 4.1).
  */
 #include "node.h"
+#include "node_internal.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -113,7 +114,7 @@ int node_init(node_t *n, const config_t *cfg, uint32_t id, uint8_t role)
     if (n == NULL || cfg == NULL) {
         return -1;
     }
-    if (role > ROLE_MONITOR) {
+    if (role > ROLE_MAX) {
         LOG_E("invalid role %u", (unsigned)role);
         return -1;
     }

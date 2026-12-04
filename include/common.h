@@ -63,7 +63,8 @@ typedef enum {
     ROLE_OVEN,
     ROLE_COOLER,
     ROLE_PACKER,
-    ROLE_MONITOR
+    ROLE_MONITOR,
+    ROLE_MAX = ROLE_MONITOR /* highest valid role: range checks use this, not the last name */
 } node_role_t;
 
 typedef enum {

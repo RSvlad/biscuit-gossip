@@ -14,7 +14,10 @@
 
 #include "common.h"
 
-/* Longest accepted line (without '\n'); a longer one gets "ERR line too long". */
+/*
+ * Line limit (without '\n'): the longest accepted line is CLI_MAX_LINE - 1
+ * bytes; CLI_MAX_LINE bytes or more get "ERR line too long" (#37).
+ */
 #define CLI_MAX_LINE 512
 
 /*

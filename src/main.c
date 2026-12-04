@@ -187,7 +187,7 @@ static int parse_loss(const char *s, double *out)
 /* Role name, case-insensitive, matched against role_name() (#3). */
 static int parse_role(const char *s, uint8_t *out)
 {
-    for (int r = ROLE_MIXER; r <= ROLE_MONITOR; r++) {
+    for (int r = ROLE_MIXER; r <= ROLE_MAX; r++) {
         if (strcasecmp(s, role_name((uint8_t)r)) == 0) {
             *out = (uint8_t)r;
             return 0;

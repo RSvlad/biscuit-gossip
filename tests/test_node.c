@@ -25,6 +25,7 @@
 #include "cli.h"
 #include "net.h"
 #include "node.h"
+#include "node_internal.h"
 #include "proto.h"
 #include "util.h"
 
@@ -234,6 +235,20 @@ static void test_init_ephemeral_port(void)
     CHECK_EQ_U64(n.fd, (uint64_t)-1);
 }
 
+/* True if net.ipv4.ip_nonlocal_bind is on (binding to a non-local address succeeds). */
+static bool nonlocal_bind_enabled(void)
+{
+    FILE *f = fopen("/proc/sys/net/ipv4/ip_nonlocal_bind", "r");
+    int c;
+
+    if (f == NULL) {
+        return false; /* not Linux, or no /proc: assume the default (off) */
+    }
+    c = fgetc(f);
+    fclose(f);
+    return c != EOF && c != '0';
+}
+
 /* Invalid arguments: -1 and no socket is opened (the next fd number is unchanged). */
 static void test_init_rejects_bad_config(void)
 {
@@ -246,7 +261,7 @@ static void test_init_rejects_bad_config(void)
     cfg.bind_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     cfg.bind_addr.sin_port = 0;
 
-    CHECK(node_init(&n, &cfg, 1, ROLE_MONITOR + 1) == -1);
+    CHECK(node_init(&n, &cfg, 1, ROLE_MAX + 1) == -1);
     CHECK_EQ_U64(next_fd(), before);
 
     cfg.gossip_ms = 0;
@@ -256,7 +271,15 @@ static void test_init_rejects_bad_config(void)
     CHECK(node_init(NULL, &cfg, 1, ROLE_MIXER) == -1);
     CHECK(node_init(&n, NULL, 1, ROLE_MIXER) == -1);
 
-    /* bind fails (192.0.2.1, TEST-NET-1, is not a local address): -1, fd = -1, no leak */
+    /*
+     * bind fails (192.0.2.1, TEST-NET-1, is not a local address): -1, fd = -1, no
+     * leak.  With net.ipv4.ip_nonlocal_bind=1 the kernel accepts that bind, so the
+     * case is skipped there.
+     */
+    if (nonlocal_bind_enabled()) {
+        fputs("test_node: ip_nonlocal_bind=1, bind-failure case skipped\n", stderr);
+        return;
+    }
     config_defaults(&cfg);
     cfg.bind_addr.sin_family = AF_INET;
     cfg.bind_addr.sin_addr.s_addr = htonl(0xC0000201u);
@@ -372,15 +395,19 @@ static void test_send_encode_error(void)
 {
     static node_t n;
     static member_t many[MAX_ENTRIES_MSG + 1];
-    struct sockaddr_in peer;
-    int pfd = open_peer(&peer);
+    struct sockaddr_in to;
+
+    /* encoding fails before anything is sent, so no receiving socket is needed */
+    memset(&to, 0, sizeof to);
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    to.sin_port = htons(9);
 
     make_node(&n, 23, NULL);
-    CHECK(node_send(&n, &peer, MSG_GOSSIP, many, MAX_ENTRIES_MSG + 1) == -1);
+    CHECK(node_send(&n, &to, MSG_GOSSIP, many, MAX_ENTRIES_MSG + 1) == -1);
     CHECK_EQ_U64(n.stats.sent[MSG_GOSSIP], 0);
     CHECK_EQ_U64(n.stats.bytes_sent, 0);
 
-    net_close(pfd);
     node_shutdown(&n);
 }
 
@@ -390,11 +417,13 @@ static void test_send_encode_error(void)
 static void test_drain_valid(void)
 {
     static node_t n;
-    struct sockaddr_in peer;
-    uint8_t buf[MAX_DATAGRAM];
+    static msg_t reply;
+    struct sockaddr_in peer, from;
+    uint8_t buf[MAX_DATAGRAM + 1];
     int pfd = open_peer(&peer);
     member_t e = make_entry(99, &peer);
     size_t len;
+    ssize_t got;
 
     make_node(&n, 30, NULL);
     len = proto_encode(buf, sizeof buf, MSG_GOSSIP, 99, &e, 1);
@@ -408,7 +437,14 @@ static void test_drain_valid(void)
     CHECK_EQ_U64(n.count, 1);
     CHECK_EQ_U64(n.table[0].node_id, 99);
     CHECK_EQ_U64(n.stats.sent[MSG_GOSSIP_REPLY], 1); /* pull answer (D6) */
-    CHECK(wait_readable(pfd));                      /* ... and it reached the sender */
+
+    /* ... and the sender received exactly that REPLY from node 30 */
+    CHECK(wait_readable(pfd));
+    got = net_recv(pfd, buf, sizeof buf, &from);
+    CHECK(got > 0 && proto_decode(buf, (size_t)got, &reply) == PROTO_OK);
+    CHECK_EQ_U64(reply.type, MSG_GOSSIP_REPLY);
+    CHECK_EQ_U64(reply.sender_id, 30);
+    CHECK_EQ_U64(ntohs(from.sin_port), n.self.port);
 
     net_close(pfd);
     node_shutdown(&n);
