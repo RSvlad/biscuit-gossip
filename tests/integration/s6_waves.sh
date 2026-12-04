@@ -51,16 +51,12 @@ wait_until $((CONVERGE_MAX_S + 10)) "all_see_all $N $ALL_IDS" >/dev/null ||
     fail "not every node sees all $N ALIVE within $((CONVERGE_MAX_S + 10))s of the last wave (ITEST_SEED=$SEED)"
 
 # Convergence = the latest "NEW -> ALIVE" line in any log (the moment the last
-# node learned its last member).
+# node learned its last member).  Every node learns at least the members of the
+# last wave after it started, so a log without such a line is an error, not 0.
 worst=0
 for id in $ALL_IDS; do
-    t=$(awk -v mid="$(($(date -d 'today 00:00' +%s) * 1000))" '
-        / member [0-9]+ [A-Z?]+: NEW -> ALIVE / &&
-        match($0, /^\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]\]/) {
-            ts = mid + ((substr($0, 2, 2) * 60 + substr($0, 5, 2)) * 60 + substr($0, 8, 2)) * 1000 + substr($0, 11, 3)
-            if (ts > last) last = ts
-        }
-        END { printf "%d\n", last }' "$(node_log "$id")")
+    t=$(last_transition_ms "$(node_log "$id")" '*' NEW ALIVE "$t_last") ||
+        fail "node $id logged no 'NEW -> ALIVE' after the last wave (ITEST_SEED=$SEED)"
     ((t - t_last > worst)) && worst=$((t - t_last))
 done
 converge=$(fmt_s "$worst")
