@@ -108,7 +108,7 @@ int proto_decode(const uint8_t *buf, size_t len, msg_t *out)
         m->incarnation = get_u32(p + 12);
         m->heartbeat = get_u32(p + 16);
 
-        if (m->role > ROLE_MONITOR || m->state > STATE_LEFT || m->port == 0)
+        if (m->role > ROLE_MAX || m->state > STATE_LEFT || m->port == 0)
             return fail(PROTO_ERR_ENTRY, "invalid entry");
     }
 

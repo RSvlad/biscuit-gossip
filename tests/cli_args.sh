@@ -6,7 +6,8 @@
 #
 # Every invalid invocation must exit with 2, print "error:" on stderr, never
 # crash and never open a socket (checked with strace when it is installed).
-# The literal command from spec 8 must start and exit 0 on `quit`.
+# The literal command from spec 8 must start and exit 0 on `quit`, also when
+# `quit` is the last stdin line without a trailing newline (#37).
 set -u
 
 BIN=${BIN:-./biscuitd}
@@ -133,6 +134,21 @@ if [ $rc -eq 0 ] && grep -q "MONITOR" "$TMP/err" && grep -q "WARN" "$TMP/err"; t
 else
     fail=1
     echo "FAIL [mixed-case role, suspect warning]: exit $rc"
+    sed 's/^/     | /' "$TMP/err" | head -n 5
+fi
+
+# Unterminated last stdin line (no '\n' before EOF) is still executed (#37, D9):
+# `quit` must stop the node with 0.  timeout turns the old behaviour (line dropped,
+# node keeps running) into a failure (124) instead of a hang.
+n=$((n + 1))
+printf 'quit' | timeout 5 "$BIN" --id 5 --role mixer --bind 127.0.0.1:9105 \
+    >"$TMP/out" 2>"$TMP/err"
+rc=$?
+if [ $rc -eq 0 ] && grep -qx "OK bye" "$TMP/out"; then
+    echo "ok   [quit without newline at EOF]"
+else
+    fail=1
+    echo "FAIL [quit without newline at EOF]: exit $rc"
     sed 's/^/     | /' "$TMP/err" | head -n 5
 fi
 
