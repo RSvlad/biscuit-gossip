@@ -428,6 +428,30 @@ static void test_removed_ring_bounded(void)
     CHECK_EQ_U64(n.removed[0].incarnation, 3);
 }
 
+/* D19 + D14: a tombstone evicted from a full table is remembered as well. */
+static void test_evicted_tombstone_stays_out(void)
+{
+    static node_t n;
+    fresh(&n);
+    for (uint32_t id = 1; id < MAX_NODES; id++) {
+        member_t e = mk(id, id == 4 ? STATE_DEAD : STATE_ALIVE, 5, 1);
+        CHECK(mem_upsert(&n, &e, 10) == MEM_ADDED);
+    }
+    CHECK_EQ_U64(n.count, MAX_NODES - 1);
+
+    member_t extra = mk(SELF_ID - 1, STATE_ALIVE, 1, 1);
+    CHECK(mem_upsert(&n, &extra, 20) == MEM_ADDED); /* evicts the DEAD record of 4 */
+    CHECK(mem_find(&n, 4) == NULL);
+    CHECK_EQ_U64(n.removed_count, 1);
+
+    /* a peer still has it: ignored (not REJECTED for the full table) */
+    member_t again = mk(4, STATE_DEAD, 5, 1);
+    CHECK(mem_upsert(&n, &again, 30) == MEM_IGNORED);
+    member_t stale = mk(4, STATE_ALIVE, 5, 9);
+    CHECK(mem_upsert(&n, &stale, 31) == MEM_IGNORED);
+    CHECK(mem_find(&n, 4) == NULL);
+}
+
 int main(void)
 {
     test_self_ignored();
@@ -443,5 +467,6 @@ int main(void)
     test_order_independence();
     test_removed_tombstone_stays_out();
     test_removed_ring_bounded();
+    test_evicted_tombstone_stays_out();
     TEST_MAIN_END();
 }

@@ -8,9 +8,10 @@ N=7
 LEAVER=6
 LEFT_MAX_S=3
 CLEANUP_MS=12000 # shortest allowed with the default fail-ms (suspect < fail < cleanup)
-# A LEFT record is removed CLEANUP_MS after the node learned it; removed tombstones
-# can come back once from a peer that has not removed it yet, so allow some slack.
-REMOVE_MAX_S=$((CLEANUP_MS / 1000 + 15))
+# A LEFT record is removed CLEANUP_MS after the node learned it (D4), at the next
+# failure check; D19 keeps it from coming back.  5 s covers the LEFT spreading
+# (< 1 s), the check period and the `list` polling; more would hide a regression.
+REMOVE_MAX_S=$((CLEANUP_MS / 1000 + 5))
 
 itest_begin S3 "orderly leave of node $LEAVER (packer)"
 start_converged "$N" -- --cleanup-ms "$CLEANUP_MS"

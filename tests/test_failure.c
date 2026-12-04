@@ -181,6 +181,28 @@ static void test_left_removed_after_cleanup(void)
     CHECK(state_of(&n, 4) == -1);
 }
 
+/* D19: a DEAD record removed by the detector stays out; a restart comes back. */
+static void test_dead_removed_stays_out(void)
+{
+    static node_t n;
+    fresh(&n);
+    add(&n, 4, STATE_ALIVE, 1, 10, 0);
+    failure_check(&n, DEF_FAIL_MS + 1);
+    CHECK(state_of(&n, 4) == STATE_DEAD);
+    failure_check(&n, DEF_CLEANUP_MS + 1); /* silence counts from the last progress (D4) */
+    CHECK(state_of(&n, 4) == -1);
+
+    member_t dead = mk(4, STATE_DEAD, 1, 10, 0);
+    CHECK(mem_upsert(&n, &dead, DEF_CLEANUP_MS + 2) == MEM_IGNORED);
+    member_t late = mk(4, STATE_ALIVE, 1, 11, 0); /* same incarnation, newer heartbeat */
+    CHECK(mem_upsert(&n, &late, DEF_CLEANUP_MS + 3) == MEM_IGNORED);
+    CHECK(state_of(&n, 4) == -1);
+
+    member_t restarted = mk(4, STATE_ALIVE, 2, 1, 0);
+    CHECK(mem_upsert(&n, &restarted, DEF_CLEANUP_MS + 4) == MEM_ADDED);
+    CHECK(state_of(&n, 4) == STATE_ALIVE);
+}
+
 static void test_self_never_touched(void)
 {
     static node_t n;
@@ -238,6 +260,7 @@ int main(void)
     test_removal_of_consecutive_members();
     test_clock_jump();
     test_left_removed_after_cleanup();
+    test_dead_removed_stays_out();
     test_self_never_touched();
     test_custom_thresholds();
     test_edge_cases();

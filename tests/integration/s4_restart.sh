@@ -14,12 +14,14 @@ N=7
 NODE=4
 ALIVE_MAX_S=5
 GAP_MS=1100
-# Short, so that case (d) does not take a minute, but well above fail-ms: with
-# 12 s a node could remove the DEAD record in case (b) just before the restart
-# reached it and then re-learn the old tombstone from a peer ("NEW -> DEAD").
+# Short, so that case (d) does not take a minute, but well above fail-ms, so that
+# in case (b) the DEAD record is still in every table when the restart arrives
+# (case (b) is about DEAD, removal is case (d)).
 CLEANUP_MS=20000
 NODE_ARGS=(--cleanup-ms "$CLEANUP_MS")
-REMOVE_MAX_S=$((10 + CLEANUP_MS / 1000 + 15)) # fail-ms + cleanup-ms + slack (see S3)
+# A DEAD record is removed CLEANUP_MS after the last progress (D4), i.e. before the
+# kill, so cleanup-ms + 5 s from the kill (check period, `list` polling; see S3).
+REMOVE_MAX_S=$((CLEANUP_MS / 1000 + 5))
 
 itest_begin S4 "restart of node $NODE (oven) with the same ID"
 start_converged "$N" -- "${NODE_ARGS[@]}"
