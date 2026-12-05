@@ -58,6 +58,18 @@ $dead"
 awk -v r="$ratio" -v lo="$RATIO_MIN" -v hi="$RATIO_MAX" 'BEGIN { exit !(r >= lo && r <= hi) }' ||
     fail "$result: real loss ratio $ratio outside [$RATIO_MIN, $RATIO_MAX]"
 
+# JOIN attempts per node and the log-based convergence (#50, information only).
+# The logs of this part are kept in $RUN_ABS/s5-loss-$LOSS/, because the
+# --loss 0.5 start below truncates node-*.log.
+keep="$RUN_ABS/s5-loss-$LOSS"
+rm -rf "$keep" && mkdir -p "$keep" && cp "$RUN_ABS"/node-*.log "$keep"/
+if joins=$("$ROOT/scripts/join_report.sh" "$keep"); then
+    sed 's/^/    /' <<<"$joins"
+    result+=" | ${joins##*# }"
+else
+    echo "    join_report.sh failed (no JOIN report; the logs are in $keep)"
+fi
+
 # Information only: --loss 0.5.
 if ((INFO_S > 0)); then
     cluster stop >/dev/null
