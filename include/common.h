@@ -86,6 +86,14 @@ typedef struct {
     uint32_t incarnation;    /* grows on every restart (D5: unix time at start) */
     uint32_t heartbeat;      /* grows at the owner once per gossip round */
     uint64_t last_update_ms; /* LOCAL monotonic time of last progress; never sent */
+    /* Diagnostics only (#51), local and never sent.  They tell at the ALIVE -> SUSPECT
+     * step whether the record did not arrive at all or arrived only with an old
+     * heartbeat.  On every progress stale_seen and stale_lag go back to 0 and
+     * last_seen_ms is set to now (like last_update_ms). */
+    uint64_t last_seen_ms; /* LOCAL time the record last arrived in any message */
+    uint32_t stale_seen;   /* arrivals without progress since last_update_ms */
+    uint32_t stale_lag;    /* the heartbeat we hold for this member minus the received
+                              one, at the last arrival without progress */
 } member_t;
 
 /* ---- Configuration (filled by main, read-only afterwards) ----------------- */

@@ -21,7 +21,8 @@ typedef struct {
     uint8_t type;      /* msg_type_t */
     uint32_t sender_id;
     uint16_t count;    /* valid entries[0 .. count-1] */
-    member_t entries[MAX_ENTRIES_MSG]; /* last_update_ms == 0 after decode */
+    member_t entries[MAX_ENTRIES_MSG]; /* local fields (last_update_ms, last_seen_ms,
+                                          stale_seen, stale_lag) == 0 after decode */
 } msg_t;
 
 /* proto_decode() results: 0 = OK, otherwise one of these (negative). */
