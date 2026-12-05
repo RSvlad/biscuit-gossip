@@ -5,6 +5,7 @@
 #
 # Usage:
 #   scripts/measure.sh --nodes N --fanout K [--runs R] [--gossip-ms G] [--out FILE]
+#                      [--hold S] [-- NODE_ARGS...]
 #                                  one cell, rows appended to FILE
 #   scripts/measure.sh [--matrix]  N in {8,16,32,64} x FANOUT in {1,2,3,5}, R = 5,
 #                                  FILE is rewritten
@@ -14,7 +15,12 @@
 # (default results/convergence.csv).  --suspect-ms/--fail-ms/--cleanup-ms are
 # scaled with G (5x, 10x, 30x as in the defaults 1000/5000/10000/30000) so that
 # a short round does not cause false suspicions; rounds are the measure that does
-# not depend on the length of a second.  --nodes and --fanout go together and
+# not depend on the length of a second.  --hold S keeps the cluster running S
+# more seconds after convergence before the `stats` snapshot (default 0), so that
+# false SUSPECT/DEAD in a steady state are counted (#51).  NODE_ARGS after `--` are
+# passed to every node; a timeout given there replaces the scaled one (#51), e.g.
+# `-- --suspect-ms 8000 --fail-ms 13000` or `-- --verbose` (needed for the
+# sus_unheard/sus_stale columns).  --nodes and --fanout go together and
 # cannot be combined with --matrix/--quick.  Environment: as for cluster.sh (BIN,
 # RUN_DIR, BASE_PORT, HOST), plus POLL_S = seconds between two convergence checks
 # of the logs (default 0.1; every check runs awk on up to N logs, so a longer
@@ -44,6 +50,12 @@
 #   alive_min       smallest members_alive over all nodes at the snapshot; < n means
 #                   that some node had a member SUSPECT/DEAD after convergence (the
 #                   run is kept, not discarded: a finding for N > MAX_ENTRIES_MSG)
+#   deads           "-> DEAD" lines in all logs (no node fails: every one is false)
+#   sus_unheard     suspicions whose member's record did not arrive at all since its
+#                   last progress ("suspect cause: unheard", DEBUG, only with --verbose)
+#   sus_stale       suspicions whose record arrived, but only with an old heartbeat
+#                   ("suspect cause: stale"); see failure.c (#51)
+#   hold_s          --hold of the run
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -65,8 +77,11 @@ die() {
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; }
 
 nodes="" fanout="" runs="" gossip_ms=100 out=results/convergence.csv mode=matrix mode_flag=""
+hold=0 EXTRA_ARGS=()
 while (($# > 0)); do
     case $1 in
+    --hold) hold=${2:-}; shift 2 || die "--hold needs a value" ;;
+    --) shift; EXTRA_ARGS=("$@"); break ;;
     --nodes) nodes=${2:-}; shift 2 || die "--nodes needs a value" ;;
     --fanout) fanout=${2:-}; shift 2 || die "--fanout needs a value" ;;
     --runs) runs=${2:-}; shift 2 || die "--runs needs a value" ;;
@@ -80,6 +95,7 @@ while (($# > 0)); do
 done
 is_uint() { [[ $1 =~ ^[1-9][0-9]*$ ]]; }
 is_uint "$gossip_ms" || die "--gossip-ms must be a positive integer"
+[[ $hold =~ ^[0-9]+$ ]] || die "--hold must be a number of seconds"
 [[ -z $runs ]] || is_uint "$runs" || die "--runs must be a positive integer"
 if [[ -n $nodes || -n $fanout ]]; then
     [[ -n $nodes && -n $fanout ]] || die "--nodes and --fanout go together (one cell)"
@@ -92,9 +108,21 @@ POLL_S=${POLL_S:-0.1}
 [[ $POLL_S =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "POLL_S must be a number of seconds"
 [[ -x $BIN ]] || die "node binary '$BIN' not found (run make first)"
 
-NODE_ARGS=(--gossip-ms "$gossip_ms" --suspect-ms $((gossip_ms * 5)) --fail-ms $((gossip_ms * 10))
-    --cleanup-ms $((gossip_ms * 30)))
-HEADER="n,fanout,run,ms,rounds,sent_per_node,bytes_per_node,gossip_ms,msgs_per_round,bytes_per_round,suspects,alive_min"
+# A node rejects an option given twice: a scaled timeout given in NODE_ARGS is left out here.
+has_extra() {
+    local a
+    for a in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do [[ $a == "$1" ]] && return 0; done
+    return 1
+}
+for o in --gossip-ms --fanout; do
+    ! has_extra "$o" || die "give $o to measure.sh, not after --"
+done
+NODE_ARGS=(--gossip-ms "$gossip_ms")
+has_extra --suspect-ms || NODE_ARGS+=(--suspect-ms $((gossip_ms * 5)))
+has_extra --fail-ms || NODE_ARGS+=(--fail-ms $((gossip_ms * 10)))
+has_extra --cleanup-ms || NODE_ARGS+=(--cleanup-ms $((gossip_ms * 30)))
+NODE_ARGS+=(${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
+HEADER="n,fanout,run,ms,rounds,sent_per_node,bytes_per_node,gossip_ms,msgs_per_round,bytes_per_round,suspects,alive_min,deads,sus_unheard,sus_stale,hold_s"
 
 now_ms() { date +%s%3N; }
 
@@ -155,6 +183,7 @@ run_once() {
         sleep "$POLL_S"
     done
 
+    ((hold == 0)) || sleep "$hold"
     for ((id = 1; id <= n; id++)); do
         stats=$("$CLUSTER" cmd "$id" stats) || die "node $id did not answer 'stats'"
         alive=$(awk '$1 == "members_alive" { print $2 }' <<<"$stats")
@@ -163,15 +192,20 @@ run_once() {
         bytes_sum=$((bytes_sum + $(awk '$1 == "bytes_sent" { print $2 }' <<<"$stats")))
         rounds_sum=$((rounds_sum + $(awk '$1 == "rounds" { print $2 }' <<<"$stats")))
     done
-    local suspects
-    suspects=$(for ((id = 1; id <= n; id++)); do cat "$RUN_ABS/node-$id.log"; done | grep -c -- "-> SUSPECT " || true)
+    local suspects deads unheard stale
+    read -r suspects deads unheard stale < <(for ((id = 1; id <= n; id++)); do
+        cat "$RUN_ABS/node-$id.log"
+    done | awk '/-> SUSPECT / { s++ } /-> DEAD / { d++ }
+        / suspect cause: unheard/ { u++ } / suspect cause: stale/ { st++ }
+        END { printf "%d %d %d %d\n", s, d, u, st }')
     "$CLUSTER" stop >/dev/null
 
     local ms=$((worst > t0 ? worst - t0 : 0))
     awk -v n="$n" -v k="$k" -v run="$run" -v ms="$ms" -v g="$gossip_ms" -v s="$sent_sum" \
-        -v b="$bytes_sum" -v r="$rounds_sum" -v sus="$suspects" -v am="$alive_min" 'BEGIN {
-        printf "%d,%d,%d,%d,%.2f,%.1f,%.0f,%d,%.2f,%.0f,%d,%d\n", n, k, run, ms, ms / g, s / n, b / n, g,
-            r ? s / r : 0, r ? b / r : 0, sus, am }'
+        -v b="$bytes_sum" -v r="$rounds_sum" -v sus="$suspects" -v am="$alive_min" \
+        -v dd="$deads" -v un="$unheard" -v st="$stale" -v h="$hold" 'BEGIN {
+        printf "%d,%d,%d,%d,%.2f,%.1f,%.0f,%d,%.2f,%.0f,%d,%d,%d,%d,%d,%d\n", n, k, run, ms, ms / g,
+            s / n, b / n, g, r ? s / r : 0, r ? b / r : 0, sus, am, dd, un, st, h }'
 }
 
 case $mode in
@@ -185,7 +219,11 @@ esac
 
 "$CLUSTER" stop >/dev/null 2>&1 || true
 mkdir -p "$(dirname "$out")"
-if [[ $mode != cell || ! -s $out ]]; then echo "$HEADER" >"$out"; fi
+if [[ $mode != cell || ! -s $out ]]; then
+    echo "$HEADER" >"$out"
+elif [[ $(head -n 1 "$out") != "$HEADER" ]]; then
+    die "$out has other columns (older measure.sh?); use a new --out file"
+fi
 
 echo "$PROG: ${#cells[@]} cell(s) x $runs run(s), gossip_ms=$gossip_ms -> $out" >&2
 for cell in "${cells[@]}"; do

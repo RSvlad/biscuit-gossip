@@ -271,6 +271,44 @@ static void test_idempotent(void)
     CHECK_EQ_U64(mem_find(&n, 7)->last_update_ms, 30);
 }
 
+/* #51: arrivals without progress are counted (diagnostics only), progress resets them. */
+static void test_stale_counters(void)
+{
+    static node_t n;
+    member_t *m = seed(&n, STATE_ALIVE, 2, 10);
+    m->last_seen_ms = 100;
+
+    member_t e = mk(4, STATE_ALIVE, 2, 7); /* 3 heartbeats behind ours */
+    CHECK(mem_upsert(&n, &e, 200) == MEM_IGNORED);
+    e.heartbeat = 10; /* identical */
+    CHECK(mem_upsert(&n, &e, 300) == MEM_IGNORED);
+    CHECK_EQ_U64(m->stale_seen, 2);
+    CHECK_EQ_U64(m->stale_lag, 0);
+    CHECK_EQ_U64(m->last_seen_ms, 300);
+    CHECK_EQ_U64(m->last_update_ms, 100); /* the counters never count as progress */
+    e.heartbeat = 7;
+    CHECK(mem_upsert(&n, &e, 350) == MEM_IGNORED);
+    CHECK_EQ_U64(m->stale_lag, 3);
+    e.incarnation = 1; /* older incarnation: lag is not meaningful */
+    CHECK(mem_upsert(&n, &e, 360) == MEM_IGNORED);
+    CHECK_EQ_U64(m->stale_lag, 0);
+    CHECK_EQ_U64(m->stale_seen, 4);
+
+    e = mk(4, STATE_ALIVE, 2, 11); /* progress */
+    CHECK(mem_upsert(&n, &e, 400) == MEM_UPDATED);
+    CHECK_EQ_U64(m->stale_seen, 0);
+    CHECK_EQ_U64(m->stale_lag, 0);
+    CHECK_EQ_U64(m->last_seen_ms, 400);
+
+    /* A new member starts with clean counters, whatever the decoded record held. */
+    e = mk(9, STATE_ALIVE, 1, 1);
+    e.stale_seen = 77;
+    e.last_seen_ms = 5;
+    CHECK(mem_upsert(&n, &e, 500) == MEM_ADDED);
+    CHECK_EQ_U64(mem_find(&n, 9)->stale_seen, 0);
+    CHECK_EQ_U64(mem_find(&n, 9)->last_seen_ms, 500);
+}
+
 /* ---- Property: the order in which records arrive must not matter ---------------- */
 
 #define PROP_IDS 10u
@@ -464,6 +502,7 @@ int main(void)
     test_left_is_terminal();
     test_left_from_owner();
     test_idempotent();
+    test_stale_counters();
     test_order_independence();
     test_removed_tombstone_stays_out();
     test_removed_ring_bounded();
