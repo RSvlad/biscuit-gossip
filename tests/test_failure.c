@@ -2,11 +2,14 @@
  * test_failure.c - failure detector failure_check (issue #10, spec 7.3).
  * Fake clock: all time is injected through `now_ms`; nothing here sleeps.
  */
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "check.h"
 #include "failure.h"
 #include "membership.h"
+#include "util.h"
 
 #define SELF_ID 1000000u
 
@@ -250,6 +253,74 @@ static void test_edge_cases(void)
     CHECK(state_of(&n, 4) == STATE_ALIVE);
 }
 
+/* ---- #51: "suspect cause" DEBUG line (stderr capture, as in test_gossip.c) ---------- */
+
+static int cap_saved = -1;
+static int cap_fd = -1;
+
+static void cap_begin(log_level_t level)
+{
+    FILE *f = tmpfile();
+
+    CHECK(f != NULL);
+    cap_fd = dup(fileno(f));
+    fclose(f);
+    cap_saved = dup(STDERR_FILENO);
+    CHECK(dup2(cap_fd, STDERR_FILENO) >= 0);
+    log_init(level, 0);
+}
+
+static void cap_end(char *out, size_t cap)
+{
+    CHECK(dup2(cap_saved, STDERR_FILENO) >= 0); /* restore first: CHECK failures print to stderr */
+    close(cap_saved);
+    log_init(LOG_INFO, 0);
+    lseek(cap_fd, 0, SEEK_SET);
+    ssize_t got = read(cap_fd, out, cap - 1);
+    out[got > 0 ? got : 0] = '\0';
+    close(cap_fd);
+}
+
+static void test_suspect_cause_logged(void)
+{
+    static node_t n;
+    static char buf[4096];
+
+    /* Member 4: no arrival since the last progress -> "unheard".  Member 5: arrived twice
+     * without progress (the newest copy 2 heartbeats behind) -> "stale". */
+    fresh(&n);
+    add(&n, 4, STATE_ALIVE, 1, 10, 0);
+    add(&n, 5, STATE_ALIVE, 1, 10, 0);
+    member_t e = mk(5, STATE_ALIVE, 1, 10, 0);
+    CHECK(mem_upsert(&n, &e, 1000) == MEM_IGNORED);
+    e.heartbeat = 8;
+    CHECK(mem_upsert(&n, &e, 3800) == MEM_IGNORED);
+
+    cap_begin(LOG_DEBUG);
+    failure_check(&n, 5001);
+    cap_end(buf, sizeof buf);
+    CHECK(state_of(&n, 4) == STATE_SUSPECT && state_of(&n, 5) == STATE_SUSPECT);
+    CHECK(strstr(buf, "member 4 suspect cause: unheard for 5.0s") != NULL);
+    CHECK(strstr(buf, "member 5 suspect cause: stale, seen 2x without progress, last 1.2s ago, "
+                      "2 heartbeats behind") != NULL);
+
+    /* Only at the ALIVE -> SUSPECT step: SUSPECT -> DEAD logs no cause. */
+    cap_begin(LOG_DEBUG);
+    failure_check(&n, 10001);
+    cap_end(buf, sizeof buf);
+    CHECK(state_of(&n, 4) == STATE_DEAD);
+    CHECK(strstr(buf, "suspect cause") == NULL);
+
+    /* Without --verbose (INFO) the transition is logged, the cause is not. */
+    fresh(&n);
+    add(&n, 4, STATE_ALIVE, 1, 10, 0);
+    cap_begin(LOG_INFO);
+    failure_check(&n, 5001);
+    cap_end(buf, sizeof buf);
+    CHECK(strstr(buf, "ALIVE -> SUSPECT") != NULL);
+    CHECK(strstr(buf, "suspect cause") == NULL);
+}
+
 int main(void)
 {
     test_boundaries_from_alive();
@@ -264,5 +335,6 @@ int main(void)
     test_self_never_touched();
     test_custom_thresholds();
     test_edge_cases();
+    test_suspect_cause_logged();
     TEST_MAIN_END();
 }

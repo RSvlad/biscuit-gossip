@@ -1,0 +1,2 @@
+n,fanout,run,ms,rounds,sent_per_node,bytes_per_node,gossip_ms,msgs_per_round,bytes_per_round,suspects,alive_min,deads,sus_unheard,sus_stale,hold_s
+64,1,1,9541,9.54,90.2,57557,1000,2.05,1306,3839,59,11,145,3694,30

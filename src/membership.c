@@ -133,6 +133,19 @@ static bool is_newer(const member_t *e, const member_t *m)
 }
 
 /*
+ * Diagnostics (#51): the record of a known member arrived without progress.  Only
+ * the counters change; the state and last_update_ms stay as they are.
+ */
+static void note_stale(member_t *m, const member_t *e, uint64_t now_ms)
+{
+    m->last_seen_ms = now_ms;
+    m->stale_seen++;
+    m->stale_lag = e->incarnation == m->incarnation && e->heartbeat <= m->heartbeat
+                       ? m->heartbeat - e->heartbeat
+                       : 0;
+}
+
+/*
  * Merge rule, D3 (e = received record, m = our record).  Only *progress* is
  * adopted from the network, never the remote opinion about liveness: SUSPECT
  * is a purely local judgement and DEAD revives only with a new incarnation.
@@ -156,6 +169,9 @@ int mem_upsert(node_t *n, const member_t *e, uint64_t now_ms)
         member_t rec = *e;
         rec.state = (e->state == STATE_DEAD || e->state == STATE_LEFT) ? e->state : STATE_ALIVE;
         rec.last_update_ms = now_ms;
+        rec.last_seen_ms = now_ms;
+        rec.stale_seen = 0;
+        rec.stale_lag = 0;
         if (mem_insert(n, &rec) != 0)
             return MEM_REJECTED;
         mem_log_transition(&rec, "NEW", state_name(rec.state), 0);
@@ -170,8 +186,10 @@ int mem_upsert(node_t *n, const member_t *e, uint64_t now_ms)
          */
         if ((m->state == STATE_DEAD || m->state == STATE_LEFT) &&
             e->incarnation == m->incarnation &&
-            !(m->state == STATE_DEAD && e->state == STATE_LEFT))
+            !(m->state == STATE_DEAD && e->state == STATE_LEFT)) {
+            note_stale(m, e, now_ms);
             return MEM_IGNORED;
+        }
 
         /* 3b. New evidence of life: adopt the progress (and a possibly new address). */
         uint8_t old_state = m->state;
@@ -183,6 +201,9 @@ int mem_upsert(node_t *n, const member_t *e, uint64_t now_ms)
         m->port = e->port;
         m->state = e->state == STATE_LEFT ? STATE_LEFT : STATE_ALIVE;
         m->last_update_ms = now_ms;
+        m->last_seen_ms = now_ms;
+        m->stale_seen = 0;
+        m->stale_lag = 0;
         if (old_state != m->state)
             mem_log_transition(m, state_name(old_state), state_name(m->state), silence);
         return m->state == STATE_LEFT ? MEM_LEFT : MEM_UPDATED;
@@ -199,6 +220,7 @@ int mem_upsert(node_t *n, const member_t *e, uint64_t now_ms)
     }
 
     /* 5. Older or identical information: nothing changes, last_update_ms stays. */
+    note_stale(m, e, now_ms);
     return MEM_IGNORED;
 }
 
@@ -242,6 +264,7 @@ size_t mem_sample(const node_t *n, member_t *out, size_t max, bool include_dead)
             last[nlast++] = i;
     }
 
+    /* Random on purpose: see D15 and docs/RESULTS.md (#51). */
     written += take(n, first, nfirst, max - written, out + written);
     written += take(n, last, nlast, max - written, out + written);
     return written;
