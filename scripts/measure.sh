@@ -52,9 +52,10 @@
 #                   run is kept, not discarded: a finding for N > MAX_ENTRIES_MSG)
 #   deads           "-> DEAD" lines in all logs (no node fails: every one is false)
 #   sus_unheard     suspicions whose member's record did not arrive at all since its
-#                   last progress ("suspect cause: unheard", DEBUG, only with --verbose)
+#                   last progress ("suspect cause: unheard"; DEBUG, so ONLY with
+#                   `-- --verbose`: without it this column is empty, not 0)
 #   sus_stale       suspicions whose record arrived, but only with an old heartbeat
-#                   ("suspect cause: stale"); see failure.c (#51)
+#                   ("suspect cause: stale"; empty without --verbose); see failure.c (#51)
 #   hold_s          --hold of the run
 set -euo pipefail
 
@@ -109,11 +110,18 @@ POLL_S=${POLL_S:-0.1}
 [[ -x $BIN ]] || die "node binary '$BIN' not found (run make first)"
 
 # A node rejects an option given twice: a scaled timeout given in NODE_ARGS is left out here.
+# Both forms count: `--suspect-ms 8000` and `--suspect-ms=8000` (getopt_long takes both).
 has_extra() {
     local a
-    for a in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do [[ $a == "$1" ]] && return 0; done
+    for a in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do
+        [[ $a == "$1" || $a == "$1="* ]] && return 0
+    done
     return 1
 }
+# Without --verbose there are no "suspect cause" lines: the columns stay empty, not 0.
+verbose=0
+has_extra --verbose && verbose=1
+((verbose)) || echo "$PROG: warning: no '-- --verbose': sus_unheard and sus_stale stay empty" >&2
 for o in --gossip-ms --fanout; do
     ! has_extra "$o" || die "give $o to measure.sh, not after --"
 done
@@ -199,12 +207,13 @@ run_once() {
         / suspect cause: unheard/ { u++ } / suspect cause: stale/ { st++ }
         END { printf "%d %d %d %d\n", s, d, u, st }')
     "$CLUSTER" stop >/dev/null
+    ((verbose)) || unheard="" stale=""
 
     local ms=$((worst > t0 ? worst - t0 : 0))
     awk -v n="$n" -v k="$k" -v run="$run" -v ms="$ms" -v g="$gossip_ms" -v s="$sent_sum" \
         -v b="$bytes_sum" -v r="$rounds_sum" -v sus="$suspects" -v am="$alive_min" \
         -v dd="$deads" -v un="$unheard" -v st="$stale" -v h="$hold" 'BEGIN {
-        printf "%d,%d,%d,%d,%.2f,%.1f,%.0f,%d,%.2f,%.0f,%d,%d,%d,%d,%d,%d\n", n, k, run, ms, ms / g,
+        printf "%d,%d,%d,%d,%.2f,%.1f,%.0f,%d,%.2f,%.0f,%d,%d,%d,%s,%s,%d\n", n, k, run, ms, ms / g,
             s / n, b / n, g, r ? s / r : 0, r ? b / r : 0, sus, am, dd, un, st, h }'
 }
 

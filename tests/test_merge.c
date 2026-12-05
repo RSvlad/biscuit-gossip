@@ -300,6 +300,20 @@ static void test_stale_counters(void)
     CHECK_EQ_U64(m->stale_lag, 0);
     CHECK_EQ_U64(m->last_seen_ms, 400);
 
+    /* Branch 3a: DEAD/LEFT within one incarnation, a newer heartbeat does not revive,
+     * but the arrival is counted (lag 0: the received heartbeat is ahead of ours). */
+    static const uint8_t terminal[] = {STATE_DEAD, STATE_LEFT};
+    for (size_t i = 0; i < sizeof terminal; i++) {
+        m = seed(&n, terminal[i], 2, 10);
+        e = mk(4, STATE_ALIVE, 2, 15);
+        CHECK(mem_upsert(&n, &e, 600) == MEM_IGNORED);
+        CHECK(m->state == terminal[i]);
+        CHECK_EQ_U64(m->stale_seen, 1);
+        CHECK_EQ_U64(m->stale_lag, 0);
+        CHECK_EQ_U64(m->last_seen_ms, 600);
+        CHECK_EQ_U64(m->last_update_ms, 100);
+    }
+
     /* A new member starts with clean counters, whatever the decoded record held. */
     e = mk(9, STATE_ALIVE, 1, 1);
     e.stale_seen = 77;

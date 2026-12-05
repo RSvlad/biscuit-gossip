@@ -264,9 +264,7 @@ size_t mem_sample(const node_t *n, member_t *out, size_t max, bool include_dead)
             last[nlast++] = i;
     }
 
-    /* #51: a priority for the freshest records (by last_update_ms) was measured and
-     * rejected (fewer SUSPECT, but 2-3x more false DEAD with FANOUT = 1, docs/RESULTS.md):
-     * members we have not heard from lately are starved further.  D15 stays random. */
+    /* Random on purpose: see D15 and docs/RESULTS.md (#51). */
     written += take(n, first, nfirst, max - written, out + written);
     written += take(n, last, nlast, max - written, out + written);
     return written;

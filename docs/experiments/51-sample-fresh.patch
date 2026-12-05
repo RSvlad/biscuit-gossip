@@ -1,0 +1,46 @@
+#51 experiment (rejected): freshest records first in mem_sample (D15).
+Measured at N = 64 with -DSAMPLE_FRESH=31 (all slots) and =15 (half), see
+docs/RESULTS.md and results/false_suspects_fresh31.csv / _fresh15.csv.
+Apply on top of the #51 code and build, e.g.:
+  git apply docs/experiments/51-sample-fresh.patch
+  make clean && make EXTRA_CFLAGS=-DSAMPLE_FRESH=31
+Without -DSAMPLE_FRESH (or with 0) the behaviour is unchanged.
+
+diff --git a/src/membership.c b/src/membership.c
+index 11f924d..285d7f8 100644
+--- a/src/membership.c
++++ b/src/membership.c
+@@ -264,8 +264,31 @@ size_t mem_sample(const node_t *n, member_t *out, size_t max, bool include_dead)
+             last[nlast++] = i;
+     }
+ 
+-    /* Random on purpose: see D15 and docs/RESULTS.md (#51). */
+-    written += take(n, first, nfirst, max - written, out + written);
++    /* #51 experiment: the SAMPLE_FRESH freshest records (by last_update_ms) first. */
++#ifndef SAMPLE_FRESH
++#define SAMPLE_FRESH 0
++#endif
++    if (SAMPLE_FRESH > 0 && nfirst > max - written) {
++        size_t f = SAMPLE_FRESH < max - written ? SAMPLE_FRESH : max - written;
++        for (size_t i = 0; i < nfirst; i++) { /* shuffle: random order among ties */
++            size_t j = i + rng_below((uint32_t)(nfirst - i));
++            size_t tmp = first[i];
++            first[i] = first[j];
++            first[j] = tmp;
++        }
++        for (size_t i = 0; i < f; i++) { /* selection: the f freshest to the front */
++            size_t best = i;
++            for (size_t j = i + 1; j < nfirst; j++)
++                if (n->table[first[j]].last_update_ms > n->table[first[best]].last_update_ms)
++                    best = j;
++            size_t tmp = first[i];
++            first[i] = first[best];
++            first[best] = tmp;
++            out[written++] = n->table[first[i]];
++        }
++        written += take(n, first + f, nfirst - f, max - written, out + written);
++    } else
++        written += take(n, first, nfirst, max - written, out + written);
+     written += take(n, last, nlast, max - written, out + written);
+     return written;
+ }
