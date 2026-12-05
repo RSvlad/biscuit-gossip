@@ -66,6 +66,8 @@ rm -rf "$keep" && mkdir -p "$keep" && cp "$RUN_ABS"/node-*.log "$keep"/
 if joins=$("$ROOT/scripts/join_report.sh" "$keep"); then
     sed 's/^/    /' <<<"$joins"
     result+=" | ${joins##*# }"
+else
+    echo "    join_report.sh failed (no JOIN report; the logs are in $keep)"
 fi
 
 # Information only: --loss 0.5.

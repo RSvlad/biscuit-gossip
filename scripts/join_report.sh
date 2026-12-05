@@ -15,8 +15,9 @@
 #   seed_rx  the seed's first "discovered member ID": the first JOIN that got
 #            through (nobody else can know the node before the seed does)
 #   lostJ    JOINs lost before seed_rx (attempts before the one received)
-#   lostR    attempts after seed_rx: the GOSSIP_REPLY to an earlier JOIN was
-#            lost (or still in flight) when the next JOIN was due
+#   afterRx  attempts after seed_rx ("repeated after receipt"): the seed's
+#            GOSSIP_REPLY to an earlier JOIN had not arrived (lost or still in
+#            flight) when the next JOIN was due; the INFO logs cannot tell which
 #   joined   "joined via seed": first GOSSIP_REPLY from the seed (#9)
 #   known    the last "member ID ...: NEW -> ALIVE" over all other logs, i.e.
 #            when every node knew this one
@@ -89,13 +90,13 @@ END {
         order[j + 1] = v
     }
     if (!summary)
-        printf "%4s %6s %5s %7s %5s %5s %7s %7s %7s\n", "node", "start", "tries", "seed_rx", "lostJ", "lostR", "joined", "known", "sees"
+        printf "%4s %6s %5s %7s %5s %7s %7s %7s %7s\n", "node", "start", "tries", "seed_rx", "lostJ", "afterRx", "joined", "known", "sees"
     sum_t = 0; sum_lj = 0; sum_lr = 0; max_t = 0; last = 0
     for (k = 1; k <= n; k++) {
         id = order[k]
         if (id == seed) {
             if (!summary)
-                printf "%4d %6s %5s %7s %5s %5s %7s %7s %7s\n", id, sec(start[id] - t0), "-", "-", "-", "-", "-",
+                printf "%4d %6s %5s %7s %5s %7s %7s %7s %7s\n", id, sec(start[id] - t0), "-", "-", "-", "-", "-",
                     (id in known) ? sec(known[id] - t0) : "never", (id in sees) ? sec(sees[id] - t0) : "never"
         } else {
             t = tries[id] + 0
@@ -107,14 +108,14 @@ END {
             sum_t += t; sum_lj += lj; sum_lr += lr
             if (t > max_t) max_t = t
             if (!summary)
-                printf "%4d %6s %5d %7s %5d %5d %7s %7s %7s\n", id, sec(start[id] - t0), t,
+                printf "%4d %6s %5d %7s %5d %7d %7s %7s %7s\n", id, sec(start[id] - t0), t,
                     (id in seed_rx) ? sec(seed_rx[id] - t0) : "never", lj, lr,
                     (id in joined) ? sec(joined[id] - t0) : "never",
                     (id in known) ? sec(known[id] - t0) : "never", (id in sees) ? sec(sees[id] - t0) : "never"
         }
         if ((id in known) && (last == 0 || known[id] > known[last])) last = id
     }
-    line = sprintf("converge=%ss last=%d(tries=%d,known=%ss) joins=%d lostJOIN=%d lostREPLY=%d max_tries=%d",
+    line = sprintf("converge=%ss last=%d(tries=%d,known=%ss) joins=%d lostJOIN=%d after_rx=%d max_tries=%d",
         conv ? sec(conv - t0) : "never", last, (last == seed) ? 0 : tries[last] + 0,
         last ? sec(known[last] - t0) : "never", sum_t, sum_lj, sum_lr, max_t)
     print (summary ? "" : "# ") line
