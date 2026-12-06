@@ -5,6 +5,7 @@
 #   make test            -> unit tests         (SAN=1 adds ASan + UBSan)
 #   make itest           -> integration scenarios tests/integration/s*.sh
 #   make itest-san       -> the same scenarios against ./biscuitd-debug
+#   make itest-valgrind  -> tests/integration/vg_smoke.sh: live nodes under Valgrind
 #   make argtest         -> tests/cli_args.sh: invalid command lines exit 2 (ARGTEST_BIN=./biscuitd-debug)
 #   make valgrind        -> unit tests (and ./biscuitd-vg) under Valgrind, any finding fails
 #   make cppcheck        -> static analysis, any finding fails
@@ -65,7 +66,7 @@ endif
 TST_LIB_OBJS := $(patsubst src/%.c,$(TST_DIR)/%.o,$(LIB_SRCS))
 TST_BINS     := $(patsubst tests/%.c,$(TST_DIR)/%,$(TESTS))
 
-.PHONY: all debug test argtest itest itest-san valgrind cppcheck lint strict check clean
+.PHONY: all debug test argtest itest itest-san itest-valgrind valgrind cppcheck lint strict check clean
 .DEFAULT_GOAL := all
 .SECONDARY: # keep intermediate objects (test .o files) between runs
 
@@ -175,6 +176,11 @@ itest: $(BIN)
 # Scenarios against the ASan/UBSan binary.
 itest-san: biscuitd-debug
 	$(MAKE) itest BIN=./biscuitd-debug
+
+# Live nodes under Valgrind (#21): tests/integration/vg_smoke.sh, not part of `itest`.
+itest-valgrind: biscuitd-vg
+	@command -v valgrind >/dev/null 2>&1 || { echo "valgrind: not installed"; exit 1; }
+	BIN=./biscuitd-vg timeout 240 bash tests/integration/vg_smoke.sh
 
 clean:
 	rm -rf build biscuitd biscuitd-debug biscuitd-vg
