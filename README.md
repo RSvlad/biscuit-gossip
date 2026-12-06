@@ -12,7 +12,7 @@
 | Модел        | један процес = један чвор, једнонитна петља вођена `poll()`-ом |
 | Спецификација | [`docs/SPEC.pdf`](docs/SPEC.pdf) (званични извор) — ово је њен радни извод |
 
-> 🚧 **Статус:** пројекат је у почетној фази. Команде из „Брзог почетка" постају доступне како се затварају задаци — прати [Milestones](../../milestones) и [Roadmap](../../issues?q=is%3Aissue+Roadmap).
+> **Статус:** имплементација је завршена; шта је урађено, где смо одступили од спецификације и шта смо измерили налази се у [`docs/REPORT.md`](docs/REPORT.md).
 
 ## Садржај
 
@@ -52,13 +52,18 @@
 
 ## Брзи почетак
 
-Потребно: `gcc` (C11), `make`, Linux. Опционо: `tmux` (демо), `valgrind`, `cppcheck` (провера квалитета).
+Потребно: `gcc` (C11), `make`, Linux. Опционо: `tmux` (демо), `valgrind`, `cppcheck` (провера квалитета), `clang`.
 
 ```bash
 make                 # → ./biscuitd
 make test            # јединични тестови
+make test SAN=1      # исти тестови са -fsanitize=address,undefined
 make debug           # ./biscuitd-debug са -fsanitize=address,undefined
+make argtest         # 49 случајева командне линије (излаз 2)
 make itest           # интеграциони сценарији S1–S8 (дуго траје)
+make itest-san       # исти сценарији над ./biscuitd-debug
+make itest-valgrind  # 3 жива чвора под Valgrind-ом (није део itest)
+make check           # clean + all + test + test SAN=1 + argtest + lint + cppcheck + valgrind
 make clean
 ```
 
@@ -83,6 +88,8 @@ scripts/run_factory.sh stop
 `scripts/cluster.sh help` описује све подкоманде и променљиве окружења (`BIN`, `WRAP`, `RUN_DIR`, `BASE_PORT`, `HOST`). Фајлови чворова су у `run/` (`node-ID.log` = stderr, `node-ID.out` = stdout, `node-ID.in` = FIFO за stdin). На WSL-у, ако је репозиторијум на `/mnt/c`, FIFO-ови нису подржани: `export RUN_DIR=/tmp/biscuit-run`.
 
 Команде у процесу (stdin): `list`, `stats`, `fail`, `recover`, `leave`, `quit`, `help`.
+
+Сценарио одбране (≤ 10 минута, 6 корака) је у [`docs/DEMO.md`](docs/DEMO.md); `scripts/demo.sh preflight` проверава окружење пре њега, а `scripts/demo.sh reset` чисти иза њега.
 
 ## Архитектура
 
@@ -109,12 +116,14 @@ scripts/run_factory.sh stop
 biscuit-gossip/
 ├── Makefile
 ├── README.md
-├── include/        common.h  membership.h  proto.h  net.h  gossip.h  failure.h  util.h  node.h  cli.h
+├── include/        common.h  membership.h  proto.h  net.h  gossip.h  failure.h  util.h  node.h  node_internal.h  cli.h
 ├── src/            main.c  node.c  membership.c  proto.c  net.c  gossip.c  failure.c  cli.c  util.c
-├── tests/          test_membership.c  test_proto.c  test_merge.c  test_failure.c
-│   └── integration/   lib.sh  s1_…s8_*.sh
-├── scripts/        cluster.sh  run_factory.sh  chaos.sh  measure.sh
-└── docs/           SPEC.pdf  REPORT.md  RESULTS.md  DEMO.md
+├── tests/          check.h  test_{membership,proto,merge,failure,gossip,node,cli,net,util}.c  cli_args.sh  lint.sh
+│   └── integration/   lib.sh  run.sh  s1_start.sh … s8_fuzz.sh  vg_smoke.sh
+├── scripts/        cluster.sh  run_factory.sh  chaos.sh  measure.sh  demo.sh  join_report.sh  results_report.py
+├── results/        *.csv (сирови подаци мерења, `scripts/measure.sh`)
+├── docs/           SPEC.pdf  REPORT.md  RESULTS.md  DEMO.md  convergence.svg  experiments/
+└── .github/        workflows/ci.yml  pull_request_template.md
 ```
 
 > Спецификација има `main.c` као „аргументи + CLI". Ми га делимо на `main.c` (аргументи, покретање) и `cli.c` (команде) да двоје могу да раде паралелно без сукоба. `node.h` и `cli.h` су додатак спецификацији.
@@ -169,7 +178,7 @@ DEAD    --(стиже већа инкарнација)-> ALIVE
 
 **Подразумевани параметри** (подесиви): `T_GOSSIP = 1 s`, `FANOUT = 3`, `T_SUSPECT = 5 s`, `T_FAIL = 10 s`, `T_CLEANUP = 30 s`.
 
-**Мреже веће од 32 чвора** ([#51](../../issues/51), `docs/RESULTS.md`): кад табела не стане у једну поруку (N > `MAX_ENTRIES_MSG` = 32), нова вредност heartbeat-а споро стиже до свих, па мали `FANOUT` даје лажне сумње. Мерено за N = 64:
+**Мреже веће од 32 чвора** ([`docs/RESULTS.md`](docs/RESULTS.md), `results/false_suspects_*.csv`): кад табела не стане у једну поруку (N > `MAX_ENTRIES_MSG` = 32), нова вредност heartbeat-а споро стиже до свих, па мали `FANOUT` даје лажне сумње. Мерено за N = 64:
 
 - `--fanout 1` **не користити**: лажни `DEAD` (11–18 по прогону); и уз `--suspect-ms 8000 --fail-ms 13000` их остаје 0–2 по прогону;
 - `--fanout 2`: без лажних `DEAD`, али ≈ 50–60 лажних `SUSPECT` по прогону; уз `--suspect-ms 8000` ниједна (детекција пада је тада 3 s спорија);
@@ -178,7 +187,7 @@ DEAD    --(стиже већа инкарнација)-> ALIVE
 
 Подразумеване вредности се због тога не мењају: циљна поставка је 7 станица, а `FANOUT = 3` већ ради без лажних `DEAD` до `MAX_NODES = 64`.
 
-**Очекивана конвергенција:** ≈ `log_k(N) + c` рунди; за N = 32, k = 3 то је 4–6 рунди (≈ 5 s). Проверава се мерењима ([#20](../../issues)).
+**Конвергенција:** спецификација очекује ≈ `log_k(N) + c` рунди (за N = 32, k = 3 то је 4–6). Измерено је **мање**: ширење једне вести кроз 32 чвора траје ≈ 1.3 рунде, а константа `c` је негативна (push-pull и `JOIN` кроз seed); табеле, график и ограничења мерења су у [`docs/RESULTS.md`](docs/RESULTS.md) и [`docs/REPORT.md`](docs/REPORT.md), §6.
 
 ## Конфигурација и CLI
 
@@ -203,12 +212,18 @@ DEAD    --(стиже већа инкарнација)-> ALIVE
 Излаз `list` (формат је **уговор**, види Д16; скрипте га парсирају):
 
 ```
-ID  ROLE    ADDR             STATE    HB   SILENCE
-1   MIXER   127.0.0.1:9001   ALIVE    42   0.3s
-2   ROLLER  127.0.0.1:9002   ALIVE    41   0.8s
-3   OVEN    127.0.0.1:9003   SUSPECT  37   6.1s
-# total=3 alive=2 suspect=1 dead=0 left=0
+ID     ROLE     ADDR                  STATE    HB         SILENCE
+1      MIXER    127.0.0.1:9001        ALIVE    4          0.7s
+2      ROLLER   127.0.0.1:9002        ALIVE    4          0.0s
+3      CUTTER   127.0.0.1:9003        ALIVE    4          0.5s
+4      OVEN     127.0.0.1:9004        ALIVE    4          0.5s
+5      COOLER   127.0.0.1:9005        ALIVE    4          0.4s
+6      PACKER   127.0.0.1:9006        ALIVE    4          0.4s
+7      MONITOR  127.0.0.1:9007        ALIVE    3          1.3s
+# total=7 alive=7 suspect=0 dead=0 left=0
 ```
+
+(стварни излаз `scripts/cluster.sh cmd 2 list` 4 s после `scripts/run_factory.sh start`; кад је станица ћутала, ред има `SUSPECT` или `DEAD`, а `SILENCE` расте.)
 
 Излаз `stats` су редови `кључ вредност`, последњи ред је `# end`. `fail` „замрзава" слање (симулација пада), `recover` враћа рад, `leave` уредно излази, `quit` излази без `LEAVE`-а.
 
@@ -220,7 +235,7 @@ ID  ROLE    ADDR             STATE    HB   SILENCE
 | --- | ------ |
 | Д1  | `self` је **одвојен** од `table[]`. Табела садржи само остале чланове (капацитет `MAX_NODES - 1`, тј. укупно до 64 чвора са собом). „Поглед на мрежу" (`list`, узорак за слање) = `self` + `table`. |
 | Д2  | ID seed-а је при старту **непознат** (`--seed` даје само адресу). Адреса се чува у `node_t`; seed улази у табелу тек кад стигне његов одговор (његов запис је у `MSG_GOSSIP_REPLY`). Ово одступа од §7.4 („у табелу уписује себе и seed"). |
-| Д3  | **Merge правила** (`e` = примљени запис, `m` = наш запис). (1) `e.node_id == self` → игнориши. (2) Нема `m` → додај (осим ако је тај ID већ уклоњен са истом или већом инкарнацијом, Д19); стање је `DEAD`/`LEFT` ако је `e` такав, иначе `ALIVE`. (3) `(e.inc, e.hb) > (m.inc, m.hb)` → *напредак*: ако је `m` `DEAD`/`LEFT` са **истом** инкарнацијом → игнориши (терминално стање); иначе копирај `inc/hb/role/ip/port`, стање = `LEFT` ако је `e.state == LEFT`, иначе `ALIVE`, `last_update = now`. (4) Иста инкарнација и `e.state == LEFT` → `m.state = LEFT`. (5) Иначе игнориши. `SUSPECT` је **искључиво локална процена** — никад се не преузима са мреже; стање `e` (осим `LEFT`) се за већ познате чланове игнорише. *(Псеудокод из §7.2 са `m = e` би преузео и туђе `SUSPECT`/`DEAD`; зато је прецизиран.)* |
+| Д3  | **Merge правила** (`e` = примљени запис, `m` = наш запис). (1) `e.node_id == self` → игнориши. (2) Нема `m` → додај (осим ако је тај ID већ уклоњен са истом или већом инкарнацијом, Д19); стање је `DEAD`/`LEFT` ако је `e` такав, иначе `ALIVE`. (3) `(e.inc, e.hb) > (m.inc, m.hb)` → *напредак*: ако је `m` `DEAD`/`LEFT` са **истом** инкарнацијом → игнориши (терминално стање), **осим** кад је `m` `DEAD`, а `e` је `LEFT` (власников `LEFT` је истина без обзира на heartbeat, па замењује наш `DEAD`); иначе копирај `inc/hb/role/ip/port`, стање = `LEFT` ако је `e.state == LEFT`, иначе `ALIVE`, `last_update = now`. (4) Иста инкарнација и `e.state == LEFT` → `m.state = LEFT`. (5) Иначе игнориши. `SUSPECT` је **искључиво локална процена** — никад се не преузима са мреже; стање `e` (осим `LEFT`) се за већ познате чланове игнорише. *(Псеудокод из §7.2 са `m = e` би преузео и туђе `SUSPECT`/`DEAD`; зато је прецизиран.)* |
 | Д4  | `DEAD` се брише кад `now - last_update > T_CLEANUP` (од последњег напретка). `LEFT`: при преласку у `LEFT` поставља се `last_update = now`, па се брише после `T_CLEANUP` од тог тренутка. |
 | Д5  | Инкарнација = `time(NULL)` (секунде) при старту. Познато ограничење: рестарт у истој секунди даје исту инкарнацију. |
 | Д6  | На `MSG_GOSSIP` и `MSG_JOIN` одговара се са `MSG_GOSSIP_REPLY`. На `MSG_GOSSIP_REPLY` и `MSG_LEAVE` **не** одговара се (нема ping-pong-а). Одговор иде на изворну адресу датаграма. |
@@ -244,7 +259,7 @@ ID  ROLE    ADDR             STATE    HB   SILENCE
 
 | | **Dev A — Core: подаци, протокол, детектор** | **Dev B — Runtime: петља, gossip, покретање** |
 | --- | --- | --- |
-| Фајлови | `Makefile`, `.github/`, `include/common.h`, `membership.*`, `proto.*`, `net.*`, `failure.*`, `cli.*`, `tests/test_*.c`, `tests/integration/lib.sh` + `s1–s4, s7, s8` | `util.*`, `node.*`, `gossip.*`, `main.c`, `scripts/*`, `tests/integration/s5, s6`, `docs/RESULTS.md`, `docs/DEMO.md` |
+| Фајлови | `Makefile`, `.github/`, `include/common.h`, `membership.*`, `proto.*`, `net.*`, `failure.*`, `cli.*`, `tests/test_*.c`, `tests/lint.sh`, `tests/cli_args.sh`, `tests/integration/lib.sh`, `run.sh` + `s1–s4, s7, s8`, `vg_smoke.sh`, `docs/REPORT.md` | `util.*`, `node.*`, `gossip.*`, `main.c`, `scripts/*`, `results/`, `tests/integration/s5, s6`, `docs/RESULTS.md`, `docs/DEMO.md` |
 | Одговоран за | исправност табеле и merge-а, формат поруке, детекцију испада, команде, квалитет кода | покретање, петљу и тајмере, gossip/JOIN/LEAVE, `--loss`, скрипте, мерења, демо |
 | Issue-и | [`dev-A`](../../issues?q=is%3Aissue+label%3Adev-A) | [`dev-B`](../../issues?q=is%3Aissue+label%3Adev-B) |
 
@@ -274,40 +289,54 @@ ID  ROLE    ADDR             STATE    HB   SILENCE
 | `test_proto.c`      | round-trip, „golden" бајтови, одбацивање лошег magic/version/дужине/count, fuzz |
 | `test_merge.c`      | већи heartbeat победи; старији се игнорише; већа инкарнација надјача `DEAD`; `LEFT` |
 | `test_failure.c`    | `ALIVE→SUSPECT→DEAD→removed` и повратак у `ALIVE` уз лажни часовник |
+| `test_gossip.c`     | рунда, избор суседа, `JOIN`/`LEAVE`, одговори (Д6), `--loss` (Д12), формат лога (Д18) |
+| `test_node.c`       | `node_init`, `node_send`, тајмери (Д11), излазни кодови (Д17) |
+| `test_cli.c`        | `list`/`stats`/`fail`/`recover`/`leave`/`quit`, формат излаза (Д16) |
+| `test_net.c`        | отварање сокета, адресе, без `SO_REUSEADDR` (Д8) |
+| `test_util.c`       | лог, RNG, време |
 
-**Интеграциони сценарији** (скрипте са више процеса, `make itest`):
+Поред њих: `make argtest` (`tests/cli_args.sh`, 49 случајева командне линије) и `make lint` (`tests/lint.sh`, правила која компајлер не проверава: нема динамичке алокације, директног излаза мимо `LOG_*`, `CLOCK_REALTIME`, `sleep`/`signal` итд.).
 
-| #  | Сценарио                                           | Очекивани резултат                                    | Issue |
-| -- | -------------------------------------------------- | ----------------------------------------------------- | ----- |
-| S1 | Старт 7 станица, свака зна само seed               | Сви виде свих 7 за ≤ 10 s                             | #16   |
-| S2 | `kill -9` пећнице                                  | Сви је означе `SUSPECT` ≤ 7 s, `DEAD` ≤ 12 s          | #16   |
-| S3 | Уредан `leave` паковања                            | Остали виде `LEFT` ≤ 3 s                              | #16   |
-| S4 | Рестарт пећнице са истим ID                        | Поново `ALIVE` у свих (нова инкарнација)              | #16   |
-| S5 | `--loss 0.3` (30% губитка)                         | Нема лажних `DEAD` код живих; конвергенција спорија, али постоји | #18 |
-| S6 | Придруживање 20 чворова у таласима                 | Сви виде свих 20 за ≤ 15 s                            | #18   |
-| S7 | Привремено „замрзавање" (`fail` 6 s, `recover`)    | Означен `SUSPECT`, затим враћен у `ALIVE` без `DEAD`  | #17   |
-| S8 | Fuzzing: насумични датаграми на порт               | Процес не пада, бројач „одбачено" расте               | #17   |
+**Интеграциони сценарији** (скрипте са више процеса, `make itest`; измерена времена: [`docs/RESULTS.md`](docs/RESULTS.md) и [`docs/REPORT.md`](docs/REPORT.md), §5.2):
 
-**Мерења** (#20): за N ∈ {8, 16, 32, 64} и FANOUT ∈ {1, 2, 3, 5} — број рунди до пуне конвергенције и број порука по чвору, табела/график у `docs/RESULTS.md`. Мрежни проблеми се могу симулирати и са `tc netem` на `lo` (кашњење, губитак).
+| #  | Сценарио                                           | Очекивани резултат                                    | Скрипта |
+| -- | -------------------------------------------------- | ----------------------------------------------------- | ------- |
+| S1 | Старт 7 станица, свака зна само seed               | Сви виде свих 7 за ≤ 10 s                             | [`s1_start.sh`](tests/integration/s1_start.sh) |
+| S2 | `kill -9` пећнице                                  | Сви је означе `SUSPECT` ≤ 7 s, `DEAD` ≤ 12 s          | [`s2_kill.sh`](tests/integration/s2_kill.sh) |
+| S3 | Уредан `leave` паковања                            | Остали виде `LEFT` ≤ 3 s                              | [`s3_leave.sh`](tests/integration/s3_leave.sh) |
+| S4 | Рестарт пећнице са истим ID                        | Поново `ALIVE` у свих (нова инкарнација)              | [`s4_restart.sh`](tests/integration/s4_restart.sh) |
+| S5 | `--loss 0.3` (30% губитка)                         | Нема лажних `DEAD` код живих; конвергенција спорија, али постоји | [`s5_loss.sh`](tests/integration/s5_loss.sh) |
+| S6 | Придруживање 20 чворова у таласима                 | Сви виде свих 20 за ≤ 15 s                            | [`s6_waves.sh`](tests/integration/s6_waves.sh) |
+| S7 | Привремено „замрзавање" (`fail` 6 s, `recover`)    | Означен `SUSPECT`, затим враћен у `ALIVE` без `DEAD`  | [`s7_freeze.sh`](tests/integration/s7_freeze.sh) |
+| S8 | Fuzzing: насумични датаграми на порт               | Процес не пада, бројач „одбачено" расте               | [`s8_fuzz.sh`](tests/integration/s8_fuzz.sh) |
 
-**Квалитет кода** (#21): Valgrind (`--leak-check=full`), ASan/UBSan, `cppcheck`, `-Werror`.
+Поред тога: [`scripts/chaos.sh`](scripts/chaos.sh) (насумични `kill`/`term`/`quit`/`fail`/`restart`/`new` уз проверу да се живи чворови слажу) и [`tests/integration/vg_smoke.sh`](tests/integration/vg_smoke.sh) (`make itest-valgrind`).
+
+**Мерења:** за N ∈ {8, 16, 32, 64} и FANOUT ∈ {1, 2, 3, 5} — број рунди до пуне конвергенције и број порука по чвору (`scripts/measure.sh`, сирови подаци у [`results/`](results/), табеле и график у [`docs/RESULTS.md`](docs/RESULTS.md)). Мрежни проблеми се могу симулирати и са `tc netem` на `lo` (кашњење, губитак).
+
+**Квалитет кода:** Valgrind (`--leak-check=full`, `make valgrind`, `make itest-valgrind`), ASan/UBSan (`SAN=1`, `make itest-san`), `cppcheck`, `-Werror` и `tests/lint.sh`; резултати су у [`docs/REPORT.md`](docs/REPORT.md), §7.
 
 ## Критеријуми прихватања
 
-- [ ] Свих 8 сценарија (S1–S8) пролази.
-- [ ] За N = 7 са подразумеваним параметрима: конвергенција ≤ 10 s, детекција пада ≤ 12 s.
-- [ ] Нема curenja меморије и ASan/UBSan грешака у тестовима.
-- [ ] Компајлира се без упозорења са `-Wall -Wextra -Wpedantic`.
-- [ ] Достављени су изворни код, `Makefile`, скрипте, тестови и документација ажурирана стварним резултатима мерења (`docs/REPORT.md`, `docs/RESULTS.md`).
+Матрица са доказима (команде, фајлови, измерени бројеви) је у [`docs/REPORT.md`](docs/REPORT.md), §11.
+
+- [x] Свих 8 сценарија (S1–S8) пролази — `make itest`, `make itest-san` ([`REPORT.md`](docs/REPORT.md) §5.2).
+- [x] За N = 7 са подразумеваним параметрима: конвергенција ≤ 10 s (измерено 1.59–2.38 s), детекција пада ≤ 12 s (`DEAD` за 9.80–10.94 s) — [`docs/RESULTS.md`](docs/RESULTS.md), S1–S2.
+- [x] Нема цурења меморије и ASan/UBSan грешака у тестовима — `make valgrind`, `make itest-valgrind`, `make test SAN=1`, `make itest-san` ([`REPORT.md`](docs/REPORT.md) §7).
+- [x] Компајлира се без упозорења са `-Wall -Wextra -Wpedantic` (у свим build-овима је и `-Werror`).
+- [x] Достављени су изворни код, `Makefile`, скрипте, тестови и документација ажурирана стварним резултатима мерења ([`docs/REPORT.md`](docs/REPORT.md), [`docs/RESULTS.md`](docs/RESULTS.md), [`docs/DEMO.md`](docs/DEMO.md)).
 
 ## Ван обима, ограничења, проширења
 
 **Ван обима:** трајно складиштење, шифровање/аутентификација, NAT пролаз, прави рад производних машина.
 
-**Позната ограничења** (прихваћена дизајном; документују се у извештају):
+**Позната ограничења** (прихваћена дизајном; детаљно у [`docs/REPORT.md`](docs/REPORT.md), §9):
 
-- Чвор проглашен `DEAD` оживљава **само** већом инкарнацијом (§7.3) — мрежна подела дужа од `T_FAIL` се не залечи без рестарта.
-- Инкарнација у секундама (Д5); нема аутентификације — било ко може да лажира запис.
-- Само IPv4, максимално `MAX_NODES = 64` чвора (константа је прошириво).
+- Чвор проглашен `DEAD` оживљава **само** већом инкарнацијом (§7.3) — мрежна подела дужа од `T_FAIL` се не залечи без рестарта. Исто важи за `fail` дужи од `T_FAIL` (≈ 10 s).
+- Инкарнација у секундама (Д5): рестарт у истој секунди не надјача `DEAD`. Нема аутентификације ни шифровања — било ко може да лажира запис.
+- Seed недоступан после 10 покушаја `JOIN` (на 2 s): излаз `3` (Д17).
+- Мреже веће од 32 чвора: са `FANOUT = 1` настају лажне сумње (види „Алгоритам"); подразумевано `MAX_NODES = 64` (константа је прошириво, 128 је проверено јединичним тестовима и једним прогоном са 100 чворова, [`results/maxnodes128_n100.csv`](results/maxnodes128_n100.csv)).
+- Маргина S2 је мала (`SUSPECT` код најспоријег посматрача ≈ 6–7 s уз границу од 7 s).
+- Само IPv4 и Linux; `--bind` не прихвата `0.0.0.0` (Д8).
 
 **Проширења (опционо):** SWIM (директан `PING`, индиректан `PING-REQ`) за мање лажних аларма; „дигест" (хеш табеле) да се избегне слање целог списка; вишенитна верзија (`pthread` + `mutex`); IPv6 и DNS имена; праћење „терета" станица (нпр. температура пећнице) као корисног терета који се шири истим gossip-ом.

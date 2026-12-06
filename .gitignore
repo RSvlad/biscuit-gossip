@@ -12,6 +12,7 @@ run/
 
 # tooling
 *.log
+!results/*.log
 core
 vgcore.*
 compile_commands.json
