@@ -1,0 +1,23 @@
+# Putanja jednog pada: kill -9 pećnice (čvor 4) do REMOVED (izvor za docs/REPORT.md, odeljak 4).
+# 7 čvorova, podrazumevani parametri (1000/5000/10000/30000 ms), biscuitd (gcc -O2), main cb71a8f, jedan prolaz.
+# Komande (iz svežeg clone-a):  scripts/run_factory.sh start; sleep 5; scripts/cluster.sh kill 4; sleep 42;
+#   for i in 1 2 3 5 6 7; do grep -h 'member 4 ' run/node-$i.log | sed "s/^/n$i /"; done | sort -k2
+# kill: 14:08:19.749 (sat iz istih časovnika kao vremena u logu; nX = čvor posmatrač)
+n5 [14:08:24.278] [WARN ] [n5] member 4 OVEN: ALIVE -> SUSPECT (silence 5.1s)
+n1 [14:08:25.040] [WARN ] [n1] member 4 OVEN: ALIVE -> SUSPECT (silence 5.8s)
+n2 [14:08:25.100] [WARN ] [n2] member 4 OVEN: ALIVE -> SUSPECT (silence 5.8s)
+n3 [14:08:25.158] [WARN ] [n3] member 4 OVEN: ALIVE -> SUSPECT (silence 5.9s)
+n6 [14:08:25.339] [WARN ] [n6] member 4 OVEN: ALIVE -> SUSPECT (silence 6.0s)
+n7 [14:08:25.398] [WARN ] [n7] member 4 OVEN: ALIVE -> SUSPECT (silence 6.0s)
+n5 [14:08:29.279] [WARN ] [n5] member 4 OVEN: SUSPECT -> DEAD (silence 10.1s)
+n1 [14:08:30.040] [WARN ] [n1] member 4 OVEN: SUSPECT -> DEAD (silence 10.8s)
+n2 [14:08:30.099] [WARN ] [n2] member 4 OVEN: SUSPECT -> DEAD (silence 10.8s)
+n3 [14:08:30.159] [WARN ] [n3] member 4 OVEN: SUSPECT -> DEAD (silence 10.9s)
+n6 [14:08:30.339] [WARN ] [n6] member 4 OVEN: SUSPECT -> DEAD (silence 11.0s)
+n7 [14:08:30.398] [WARN ] [n7] member 4 OVEN: SUSPECT -> DEAD (silence 11.0s)
+n5 [14:08:49.279] [INFO ] [n5] member 4 OVEN: DEAD -> REMOVED (silence 30.1s)
+n1 [14:08:50.040] [INFO ] [n1] member 4 OVEN: DEAD -> REMOVED (silence 30.8s)
+n2 [14:08:50.100] [INFO ] [n2] member 4 OVEN: DEAD -> REMOVED (silence 30.8s)
+n3 [14:08:50.158] [INFO ] [n3] member 4 OVEN: DEAD -> REMOVED (silence 30.9s)
+n6 [14:08:50.339] [INFO ] [n6] member 4 OVEN: DEAD -> REMOVED (silence 31.0s)
+n7 [14:08:50.398] [INFO ] [n7] member 4 OVEN: DEAD -> REMOVED (silence 31.0s)
