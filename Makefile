@@ -180,7 +180,7 @@ itest-san: biscuitd-debug
 # Live nodes under Valgrind (#21): tests/integration/vg_smoke.sh, not part of `itest`.
 itest-valgrind: biscuitd-vg
 	@command -v valgrind >/dev/null 2>&1 || { echo "valgrind: not installed"; exit 1; }
-	BIN=./biscuitd-vg timeout 240 bash tests/integration/vg_smoke.sh
+	BIN=./biscuitd-vg timeout 120 bash tests/integration/vg_smoke.sh
 
 clean:
 	rm -rf build biscuitd biscuitd-debug biscuitd-vg

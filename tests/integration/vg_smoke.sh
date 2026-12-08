@@ -15,7 +15,7 @@
 # lost bytes; the killed node 3 leaves no summary, so its log is only searched for
 # reports printed before the kill.  Nothing in any log is "uninitialised"/"Invalid".
 # Not a member of `make itest` (the name does not start with "s"): `make itest-valgrind`.
-# Takes about a minute (Valgrind slows a node down ~20x, but it spends its time in poll).
+# Takes about 10 s (Valgrind slows a node down ~20x, but it spends its time in poll).
 export BIN=${BIN:-./biscuitd-vg}
 export CMD_TIMEOUT=${CMD_TIMEOUT:-10} # every answer takes longer under Valgrind
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

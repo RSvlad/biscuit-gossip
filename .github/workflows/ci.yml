@@ -92,4 +92,5 @@ jobs:
       - name: Scenarios against the ASan/UBSan binary
         run: make itest-san
       - name: Live nodes under Valgrind
+        if: ${{ !cancelled() }}
         run: make itest-valgrind
