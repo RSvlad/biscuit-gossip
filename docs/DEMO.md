@@ -226,3 +226,8 @@ scripts/cluster.sh cmd 4 recover
 | `start-one 13` → `total=8` | 0.3 s | 1.0 s | ≈ 5 s |
 
 После сваког ручног прогона са публиком: исправи овај документ и скрипте, а ако се формат `list`/`stats` променио (Д16), поново залепи излазе.
+
+
+
+
+### Dev [B]: Link do snimka rada projekta: [text](https://drive.google.com/file/d/1oZHc29VCNZNOxYFNfaT4fj24_6U4MONM/view?usp=sharing)
