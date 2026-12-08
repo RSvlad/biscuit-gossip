@@ -84,10 +84,13 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential
+          sudo apt-get install -y --no-install-recommends build-essential valgrind
       - name: Scenarios S1-S8
         run: |
           make
           make itest
       - name: Scenarios against the ASan/UBSan binary
         run: make itest-san
+      - name: Live nodes under Valgrind
+        if: ${{ !cancelled() }}
+        run: make itest-valgrind
