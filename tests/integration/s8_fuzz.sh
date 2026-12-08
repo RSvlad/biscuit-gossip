@@ -5,7 +5,8 @@
 # header that must still be rejected (count 33 / 0xFFFF, a length that does not
 # match the count, roles/states/ports out of range, JOIN whose entry is not the
 # sender, LEAVE without LEFT, wrong version, unknown type).  First one node is
-# attacked, then all three at once; then the same on a cluster with --loss 0.3.
+# attacked, then all three at once; then the same on a cluster started with --loss 0.3
+# (the loss is set on EVERY node, the attacked ones included, not only on the observers).
 # PASS (after every attack):
 #   - the attacked processes are alive, and exit with code 0 on SIGTERM at the end
 #   - `dropped_malformed` of every attacked node grew (>= MIN_DROPPED_PCT % of the
@@ -41,7 +42,7 @@ reset_logs
 # semi = fuzz_semi only (small datagrams, every one of them has to be counted:
 # a check of proto_decode that stopped rejecting its kind would show up here).
 stage() {
-    local label=$1 min_pct=$2 kind=$3 id port d0 d1 r0 r1 t0 dur sent bound dpct tmp
+    local label=$1 min_pct=$2 kind=$3 id pid port d0 d1 r0 r1 t0 dur sent bound dpct tmp
     local -A before_d=() before_r=()
     local pids=()
     shift 3
@@ -61,7 +62,9 @@ stage() {
         ) &
         pids+=($!)
     done
-    wait "${pids[@]}" || fail "$label: the fuzzer failed"
+    for pid in "${pids[@]}"; do # one by one: a single `wait a b c` only returns the status of the last one
+        wait "$pid" || fail "$label: a fuzzer failed (pid $pid)"
+    done
     FUZZ_DEADLINE=0
     dur=$(($(now_ms) - t0))
     sleep 1.5 # let the nodes drain their socket buffers
@@ -120,7 +123,7 @@ check_intact "one node" "$RECOVER_MAX_S"
 attack "all nodes" 1 2 3
 check_intact "all nodes" "$RECOVER_MAX_S"
 
-# ---- the observers lose 30 % of what they send --------------------------------------
+# ---- every node (attacked ones too) loses 30 % of what it sends ---------------------
 cluster stop >/dev/null || true
 reset_logs
 cluster start --nodes "$N" -- --loss 0.3 >/dev/null || fail "start with --loss 0.3 failed"

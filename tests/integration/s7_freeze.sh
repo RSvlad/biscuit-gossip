@@ -13,6 +13,10 @@
 #            least one observer logged "member 4 OVEN: ALIVE -> SUSPECT" and every
 #            observer that did went back with "SUSPECT -> ALIVE".
 #
+# "Never DEAD" rests on the log check (no "-> DEAD" in any node-*.log, whole run).
+# The `list` check of the observers' view is a single snapshot ~0.8 s before `recover`
+# and only guards the state shown at that moment.
+#
 # While frozen (D10) the oven sends nothing, so its `sent_total` and its own
 # heartbeat do not move, `recv_total` keeps growing, and `list` still answers.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
